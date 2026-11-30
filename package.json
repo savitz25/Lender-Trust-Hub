@@ -4,6 +4,7 @@
   "description": "LenderTrustHub.com \u2014 Independent directory of verified mortgage lenders with interactive calculators",
   "private": true,
   "scripts": {
+    "test:sentry-privacy": "tsx --test lib/sentry/privacy.test.ts",
     "test:my-lending": "tsx --test lib/my-lending/*.test.ts",
     "test:analytics-privacy": "tsx --test lib/analytics/privacy.test.ts lib/analytics/environment.test.ts",
     "test:lender-compare-star-001": "tsx --test scripts/test-lender-compare-star-001.mts",
@@ -90,6 +91,7 @@
     "check:metrics-r2-03": "tsx scripts/build_network_metrics_v1.mjs --check && tsx --test scripts/test_metrics_r2_03.mjs"
   },
   "dependencies": {
+    "@sentry/nextjs": "11.12.0",
     "@radix-ui/react-slider": "^1.4.1",
     "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.108.2",
