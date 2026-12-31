@@ -4,7 +4,12 @@ import { markAccountPlanRelease } from '@/lib/my-lending/account-plan-release.se
 import { countsFromWorkspace, type LendingAccountCounts } from '@/lib/my-lending/account-activity';
 import { assertCallerId, callerOwnedRows, firstExportReadError } from '@/lib/my-lending/account-data';
 import { cloudTableAbsent, cloudWriteDecision } from '@/lib/my-lending/account-upload';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { createClientIfConfigured } from '@/lib/supabase/server';
+import {
+  deleteLinkedConsumerAccount,
+  type LinkedDeletionAdmin,
+} from '@/lib/my-lending/linking/linked-account-deletion';
 
 type Denied = { ok: false; error: 'Sign in required' | 'account_mismatch' | 'export_read_failed' | 'delete_failed' };
 
@@ -68,12 +73,30 @@ export async function deleteLendingAccountAction(
   const supabase = await createClientIfConfigured();
   if (!supabase) return { ok: false, error: 'Sign in required' };
 
-  const removed = await supabase.from('my_lending_workspaces').delete().eq('user_id', session.userId);
-  if (removed.error && !cloudTableAbsent(removed.error)) {
+  // Saved-row FKs on auth.users cascade. The specialist-identity FK does not:
+  // consumer_identity_links.lender_user_id is ON DELETE RESTRICT and must stay
+  // that way. deleteLinkedConsumerAccount tombstones the link before saved-row
+  // delete and deleteUser. SQL drafts supabase/drafts/lender-ask-linking-*-NOT-APPLIED.sql
+  // must be applied before this change is used against a database. This file
+  // does not apply them.
+  let admin;
+  try {
+    admin = createAdminClient();
+  } catch {
     return { ok: false, error: 'delete_failed' };
   }
+  try {
+    await deleteLinkedConsumerAccount(
+      admin as unknown as LinkedDeletionAdmin,
+      session.userId,
+      new Date().toISOString(),
+    );
+  } catch {
+    return { ok: false, error: 'delete_failed' };
+  }
+  await supabase.auth.signOut();
   await markAccountPlanRelease();
-  return { ok: true, cloud: removed.error ? 'absent' : 'present' };
+  return { ok: true, cloud: 'present' };
 }
 
 export async function lendingAccountActivityAction(
