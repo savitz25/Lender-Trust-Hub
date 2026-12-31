@@ -1,16 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyticsEnvironment, isAutomatedBrowser, posthogHost, shouldEnablePosthog } from './environment';
-import { captureTrustEvent } from './trusthub';
+import {
+  analyticsEnvironment,
+  posthogHost,
+  posthogHonorsPrivacySignals,
+  posthogProjectToken,
+  privacySignalBlocksPosthog,
+  resetRuntimeAnalyticsEnvironmentForTests,
+  shouldEnablePosthog,
+} from './environment';
 
-const KEYS = ['NEXT_PUBLIC_POSTHOG_KEY', 'NEXT_PUBLIC_POSTHOG_HOST', 'NEXT_PUBLIC_POSTHOG_DEBUG', 'NEXT_PUBLIC_POSTHOG_ACTIVATION', 'VERCEL_ENV', 'NEXT_PUBLIC_VERCEL_ENV'] as const;
+const KEYS = [
+  'NEXT_PUBLIC_POSTHOG_KEY',
+  'NEXT_PUBLIC_POSTHOG_HOST',
+  'NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN',
+  'NEXT_PUBLIC_POSTHOG_ACTIVATION',
+  'NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS',
+  'VERCEL_ENV',
+  'NEXT_PUBLIC_VERCEL_ENV',
+] as const;
 
 function snapshotEnv(): Record<(typeof KEYS)[number], string | undefined> {
   return {
     NEXT_PUBLIC_POSTHOG_KEY: process.env.NEXT_PUBLIC_POSTHOG_KEY,
     NEXT_PUBLIC_POSTHOG_HOST: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-    NEXT_PUBLIC_POSTHOG_DEBUG: process.env.NEXT_PUBLIC_POSTHOG_DEBUG,
+    NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN: process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN,
     NEXT_PUBLIC_POSTHOG_ACTIVATION: process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION,
+    NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS: process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS,
     VERCEL_ENV: process.env.VERCEL_ENV,
     NEXT_PUBLIC_VERCEL_ENV: process.env.NEXT_PUBLIC_VERCEL_ENV,
   };
@@ -24,106 +40,112 @@ function restoreEnv(saved: Record<(typeof KEYS)[number], string | undefined>): v
   }
 }
 
-test('PostHog stays off without a key and in development unless debug is set', () => {
+test('production key plus host enable PostHog without an activation latch', () => {
   const saved = snapshotEnv();
+  resetRuntimeAnalyticsEnvironmentForTests();
   try {
-    delete process.env.NEXT_PUBLIC_POSTHOG_HOST;
+    delete process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION;
+    delete process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS;
     delete process.env.NEXT_PUBLIC_VERCEL_ENV;
-    assert.equal(posthogHost(), 'https://us.i.posthog.com');
-
-    delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
-    delete process.env.NEXT_PUBLIC_POSTHOG_DEBUG;
-    process.env.VERCEL_ENV = 'preview';
-    assert.equal(shouldEnablePosthog(), false);
-    assert.doesNotThrow(() => shouldEnablePosthog());
+    delete process.env.NEXT_PUBLIC_POSTHOG_HOST;
+    assert.equal(posthogHost(), '');
 
     process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test';
     process.env.VERCEL_ENV = 'development';
-    delete process.env.NEXT_PUBLIC_POSTHOG_DEBUG;
     assert.equal(analyticsEnvironment(), 'development');
     assert.equal(shouldEnablePosthog(), false);
 
-    process.env.NEXT_PUBLIC_POSTHOG_DEBUG = '1';
-    assert.equal(shouldEnablePosthog(), false);
-    process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = 'enabled';
-    assert.equal(shouldEnablePosthog(), true);
-    for (const activation of [' enabled', 'enabled ', '\tenabled\n', 'ENABLED', 'Enabled', '1', '']) {
-      process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = activation;
-      assert.equal(shouldEnablePosthog(), false, JSON.stringify(activation));
-    }
-    process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = 'enabled';
-
-    delete process.env.NEXT_PUBLIC_POSTHOG_DEBUG;
-    delete process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION;
     process.env.VERCEL_ENV = 'preview';
     assert.equal(shouldEnablePosthog(), false);
-    process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = 'enabled';
-    assert.equal(analyticsEnvironment(), 'preview');
-    assert.equal(shouldEnablePosthog(), true);
 
     process.env.VERCEL_ENV = 'production';
-    assert.equal(shouldEnablePosthog(), true);
-
-    delete process.env.VERCEL_ENV;
-    assert.equal(analyticsEnvironment(), 'development');
     assert.equal(shouldEnablePosthog(), false);
-    assert.doesNotThrow(() => captureTrustEvent('search_submitted', { query: 'secret question', email: 'a@b.c' }));
+
+    process.env.NEXT_PUBLIC_POSTHOG_HOST = 'https://us.i.posthog.com';
+    delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
+    process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = 'phc_legacy';
+    assert.equal(posthogProjectToken(), '');
+    assert.equal(shouldEnablePosthog(), false);
+
+    process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test';
+    assert.equal(shouldEnablePosthog(), true);
+    for (const activation of [' enabled', 'enabled ', 'ENABLED', '1', '']) {
+      process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = activation;
+      assert.equal(shouldEnablePosthog(), true, JSON.stringify(activation));
+    }
+  } finally {
+    restoreEnv(saved);
+    resetRuntimeAnalyticsEnvironmentForTests();
+  }
+});
+
+test('GPC and DNT are ignored unless the operator sets honor exactly', () => {
+  const saved = snapshotEnv();
+  try {
+    delete process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS;
+    assert.equal(posthogHonorsPrivacySignals(), false);
+    assert.equal(privacySignalBlocksPosthog({ gpc: true, dnt: '1' }), false);
+    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = 'honor ';
+    assert.equal(posthogHonorsPrivacySignals(), false);
+    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = ' honor';
+    assert.equal(posthogHonorsPrivacySignals(), false);
+    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = 'honor';
+    assert.equal(privacySignalBlocksPosthog({ gpc: true, dnt: null }), true);
+    assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: '1' }), true);
+    assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: 'yes' }), true);
+    assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: '0' }), false);
   } finally {
     restoreEnv(saved);
   }
 });
 
-test('PostHog stays off for webdriver and common bot user agents', () => {
+test('localhost and webdriver stay off even in production', () => {
   const saved = snapshotEnv();
   const previousNavigator = globalThis.navigator;
+  const previousWindow = globalThis.window;
+  resetRuntimeAnalyticsEnvironmentForTests();
   try {
+    delete process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION;
+    delete process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS;
     process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test';
-    process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION = 'enabled';
-    delete process.env.NEXT_PUBLIC_POSTHOG_DEBUG;
+    process.env.NEXT_PUBLIC_POSTHOG_HOST = 'https://us.i.posthog.com';
+    process.env.VERCEL_ENV = 'production';
     delete process.env.NEXT_PUBLIC_VERCEL_ENV;
-    process.env.VERCEL_ENV = 'production';
 
-    const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-    assert.equal(isAutomatedBrowser({ webdriver: false, userAgent: chrome }), false);
-    assert.equal(isAutomatedBrowser({ webdriver: true, userAgent: chrome }), true);
-    assert.equal(
-      isAutomatedBrowser({ webdriver: false, userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' }),
-      true,
-    );
-    assert.equal(
-      isAutomatedBrowser({ webdriver: false, userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0.0.0 Safari/537.36' }),
-      true,
-    );
-    assert.equal(isAutomatedBrowser({ webdriver: false, userAgent: 'Mozilla/5.0 (compatible; bingbot/2.0)' }), true);
-    assert.equal(isAutomatedBrowser({ webdriver: false, userAgent: 'Playwright/1.49.0' }), true);
-
-    setNavigator({ webdriver: true, userAgent: chrome });
-    assert.equal(shouldEnablePosthog(), false);
-    assert.doesNotThrow(() => captureTrustEvent('$pageview', { surface: 'app_router' }));
-
-    process.env.VERCEL_ENV = 'preview';
-    assert.equal(shouldEnablePosthog(), false);
-
-    setNavigator({ webdriver: false, userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)' });
-    process.env.VERCEL_ENV = 'production';
-    assert.equal(shouldEnablePosthog(), false);
-
-    setNavigator({ webdriver: false, userAgent: chrome });
+    setBrowser('https://www.lendertrusthub.com/', false);
     assert.equal(shouldEnablePosthog(), true);
+
+    setBrowser('http://localhost:3000/', false);
+    assert.equal(shouldEnablePosthog(), false);
+    setBrowser('http://127.0.0.1:3000/', false);
+    assert.equal(shouldEnablePosthog(), false);
+    setBrowser('http://lender.local/', false);
+    assert.equal(shouldEnablePosthog(), false);
+
+    setBrowser('https://www.lendertrusthub.com/', true);
+    assert.equal(shouldEnablePosthog(), false);
   } finally {
-    restoreNavigator(previousNavigator);
+    restoreBrowser(previousWindow, previousNavigator);
     restoreEnv(saved);
+    resetRuntimeAnalyticsEnvironmentForTests();
   }
 });
 
-function setNavigator(value: { webdriver: boolean; userAgent: string }): void {
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value });
+function setBrowser(href: string, webdriver: boolean): void {
+  const url = new URL(href);
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { location: { hostname: url.hostname, href, pathname: url.pathname } },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { webdriver, doNotTrack: null, cookieEnabled: true },
+  });
 }
 
-function restoreNavigator(previous: Navigator | undefined): void {
-  if (previous === undefined) {
-    delete (globalThis as { navigator?: Navigator }).navigator;
-    return;
-  }
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previous });
+function restoreBrowser(previousWindow: Window | undefined, previousNavigator: Navigator | undefined): void {
+  if (previousWindow === undefined) delete (globalThis as { window?: Window }).window;
+  else Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+  if (previousNavigator === undefined) delete (globalThis as { navigator?: Navigator }).navigator;
+  else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previousNavigator });
 }

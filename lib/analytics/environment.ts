@@ -1,90 +1,106 @@
 export type AnalyticsEnvironment = 'production' | 'preview' | 'development';
 
-function asEnvironment(value: string | null | undefined): AnalyticsEnvironment | undefined {
+let runtimeEnvironment: AnalyticsEnvironment | null = null;
+
+export function normalizeAnalyticsEnvironment(value: string | null | undefined): AnalyticsEnvironment {
   if (value === 'production' || value === 'preview' || value === 'development') return value;
-  return undefined;
+  return 'development';
+}
+
+/** Server layouts pass VERCEL_ENV into the client. Process env is the fallback for tests. */
+export function setRuntimeAnalyticsEnvironment(value: string | null | undefined): void {
+  runtimeEnvironment = normalizeAnalyticsEnvironment(value);
+}
+
+export function resetRuntimeAnalyticsEnvironmentForTests(): void {
+  runtimeEnvironment = null;
+}
+
+export function analyticsEnvironment(): AnalyticsEnvironment {
+  if (runtimeEnvironment) return runtimeEnvironment;
+  const vercel = process.env.NEXT_PUBLIC_VERCEL_ENV || process.env.VERCEL_ENV;
+  if (vercel === 'production') return 'production';
+  if (vercel === 'preview') return 'preview';
+  return 'development';
 }
 
 /**
- * Deployment environment for analytics super properties.
- * Server code reads VERCEL_ENV. The root layout copies that value onto
- * `<html data-analytics-environment>` so the browser bundle does not need
- * VERCEL_ENV inlined.
+ * Production token. Only NEXT_PUBLIC_POSTHOG_KEY turns collection on.
+ * NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is ignored so an old name cannot enable it.
  */
-export function analyticsEnvironment(): AnalyticsEnvironment {
-  if (typeof document !== 'undefined') {
-    const fromDom = asEnvironment(document.documentElement?.getAttribute('data-analytics-environment'));
-    if (fromDom) return fromDom;
-  }
-  return (
-    asEnvironment(process.env.VERCEL_ENV) ||
-    asEnvironment(process.env.NEXT_PUBLIC_VERCEL_ENV) ||
-    'development'
-  );
-}
-
-export function posthogKey(): string {
+export function posthogProjectToken(): string {
   return (process.env.NEXT_PUBLIC_POSTHOG_KEY || '').trim();
 }
 
-/** Ingest host. Defaults to the US PostHog cloud. */
+/** @deprecated Use posthogProjectToken. */
+export function posthogKey(): string {
+  return posthogProjectToken();
+}
+
 export function posthogHost(): string {
-  return (process.env.NEXT_PUBLIC_POSTHOG_HOST || '').trim() || 'https://us.i.posthog.com';
+  return (process.env.NEXT_PUBLIC_POSTHOG_HOST || '').trim();
 }
 
 /**
- * Development (local `next dev`, or VERCEL_ENV=development) does not send.
- * Set NEXT_PUBLIC_POSTHOG_DEBUG=1 to send from development.
+ * GPC and Do Not Track do not block PostHog unless this is exactly `honor`.
+ * Unset, blank, and every other value keep today's behavior: those signals are ignored.
+ * Do not trim.
  */
-export function posthogDebugEnabled(): boolean {
-  const flag = (process.env.NEXT_PUBLIC_POSTHOG_DEBUG || '').trim().toLowerCase();
-  return flag === '1' || flag === 'true' || flag === 'yes';
+export function posthogHonorsPrivacySignals(): boolean {
+  return process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS === 'honor';
+}
+
+export type BrowserPrivacySignals = { gpc: boolean; dnt: string | null };
+
+export function readBrowserPrivacySignals(): BrowserPrivacySignals {
+  if (typeof navigator === 'undefined') return { gpc: false, dnt: null };
+  const nav = navigator as Navigator & { globalPrivacyControl?: boolean; doNotTrack?: string | null };
+  const dnt = nav.doNotTrack;
+  return {
+    gpc: nav.globalPrivacyControl === true,
+    dnt: dnt == null ? null : String(dnt),
+  };
+}
+
+export function privacySignalBlocksPosthog(signal: BrowserPrivacySignals = readBrowserPrivacySignals()): boolean {
+  if (!posthogHonorsPrivacySignals()) return false;
+  return signal.gpc || signal.dnt === '1' || signal.dnt === 'yes';
+}
+
+/** Admin screens are never collected, including after a client-side navigation. */
+export function isPosthogAdminPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  const path = pathname.split('?')[0]?.split('#')[0] || '/';
+  return path === '/admin' || path.startsWith('/admin/');
 }
 
 /**
- * Crawlers and headless drivers. Substring match, case-insensitive.
- * A normal Chrome, Safari, or Firefox user agent does not contain these tokens.
+ * Auth and callback routes carry one-time codes.
+ * Lender excludes the same paths Insurance excludes.
  */
-const AUTOMATED_BROWSER_UA =
-  /bot|spider|crawler|crawl|slurp|headless|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|facebookexternalhit|embedly|linkedinbot|twitterbot|slackbot|discordbot|telegrambot|whatsapp|pinterestbot|redditbot|semrush|ahrefs|petalbot|bytespider|gptbot|claudebot|amazonbot|uptimerobot|pingdom|statuscake/i;
-
-export function isAutomatedBrowser(signals?: { webdriver?: boolean; userAgent?: string | null }): boolean {
-  try {
-    const webdriver =
-      signals?.webdriver ?? (typeof navigator !== 'undefined' && Boolean(navigator.webdriver));
-    if (webdriver) return true;
-    const userAgent =
-      signals?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
-    if (!userAgent) return false;
-    return AUTOMATED_BROWSER_UA.test(userAgent);
-  } catch {
-    return false;
-  }
+export function isPosthogAuthPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  const path = pathname.split('?')[0]?.split('#')[0] || '/';
+  if (path === '/auth/callback' || path.startsWith('/auth/callback/')) return true;
+  if (path === '/auth/confirm' || path.startsWith('/auth/confirm/')) return true;
+  if (path === '/auth/network-handoff' || path.startsWith('/auth/network-handoff/')) return true;
+  if (path.startsWith('/api/auth/')) return true;
+  if (path.startsWith('/api/specialist-identity/')) return true;
+  return false;
 }
 
-/** Do Not Track, Global Privacy Control, or cookies turned off opts out of product analytics. */
-export function analyticsBrowserOptOut(): boolean {
-  try {
-    if (typeof navigator === 'undefined') return false;
-    const dnt = navigator.doNotTrack;
-    if (dnt === '1' || dnt === 'yes') return true;
-    const gpc = (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;
-    if (gpc === true) return true;
-    return navigator.cookieEnabled === false;
-  } catch {
-    return false;
-  }
+export function isPosthogExcludedPath(pathname: string | null | undefined): boolean {
+  return isPosthogAdminPath(pathname) || isPosthogAuthPath(pathname);
 }
 
 export function shouldEnablePosthog(): boolean {
-  try {
-    if (!posthogKey()) return false;
-    if (analyticsEnvironment() === 'development' && !posthogDebugEnabled()) return false;
-    if (isAutomatedBrowser()) return false;
-    if (analyticsBrowserOptOut()) return false;
-    if (process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION !== 'enabled') return false;
-    return true;
-  } catch {
-    return false;
+  if (analyticsEnvironment() !== 'production') return false;
+  if (!posthogProjectToken() || !posthogHost()) return false;
+  if (privacySignalBlocksPosthog()) return false;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local')) return false;
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return false;
   }
+  return true;
 }

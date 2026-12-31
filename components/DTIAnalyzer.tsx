@@ -76,7 +76,7 @@ export default function DTIAnalyzer() {
  <div className="space-y-3">
  <div className="flex items-center justify-between">
  <span className="text-sm font-medium">Your DTI Ratio</span>
- <span className="text-2xl font-bold" style={{ color: status.color }}>
+ <span className="text-2xl font-bold" style={{ color: status.color }} data-ph-mask>
  {dti.toFixed(1)}%
  </span>
  </div>
@@ -86,7 +86,7 @@ export default function DTIAnalyzer() {
  aria-valuenow={Math.round(dti)}
  aria-valuemin={0}
  aria-valuemax={60}
- aria-label={`Debt-to-income ratio: ${dti.toFixed(1)} percent, ${status.label}`}
+ aria-label="Debt-to-income result"
  >
  <motion.div
  className="absolute inset-y-0 left-0 rounded-full"

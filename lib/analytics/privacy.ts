@@ -3,6 +3,31 @@
  * Raw search text never leaves the browser as an event property or URL query.
  */
 
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isOpaqueTrustHubId(value: string): boolean {
+  return UUID.test(value.trim());
+}
+
+/** Account id only. Email and other identifiers stay off the analytics response. */
+export function analyticsDistinctId(userId: string | null | undefined): string | null {
+  if (typeof userId !== 'string' || !isOpaqueTrustHubId(userId)) return null;
+  return userId;
+}
+
+export function stateCode(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const upper = value.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(upper) ? upper : undefined;
+}
+
+export function boundedToken(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9_.:-]{1,40}$/.test(trimmed) ? trimmed : undefined;
+}
+
 export const SENSITIVE_QUERY_KEYS = [
   'q',
   'query',
@@ -222,7 +247,7 @@ const AUTOCAPTURE_TEXT_KEYS = [
 const ELEMENTS_CHAIN_TEXT_PATTERN =
   /(?<=[:"])(?:text|attr__aria-label|attr__title|attr__value|attr__placeholder|attr__alt|attr__data-searched-name)="(?:[^"\\]|\\.)*"/g;
 
-/** Session replay / heatmap events. Replay is disabled for this hub; before_send drops these. */
+/** Session replay / heatmap events. Snapshots stay and are masked before send. */
 export const REPLAY_EVENT_NAMES = ['$snapshot', '$snapshot_items', '$heatmap', '$$heatmap'] as const;
 
 export function isReplayEvent(event: string | undefined | null): boolean {
@@ -231,6 +256,144 @@ export function isReplayEvent(event: string | undefined | null): boolean {
 
 export function stripElementsChainText(chain: string): string {
   return chain.replace(ELEMENTS_CHAIN_TEXT_PATTERN, '');
+}
+
+/** Same selector as session_recording.maskTextSelector. Kept in sync by privacy.test.ts. */
+export const REPLAY_MASK_TEXT_SELECTOR = '*';
+
+const REPLAY_TEXT_ATTRS = new Set(['aria-label', 'title', 'alt', 'value', 'placeholder', 'label']);
+
+function replayAttributeMap(attributes: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(attributes)) {
+    for (const item of attributes) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      if (typeof record.name !== 'string') continue;
+      out[record.name.toLowerCase()] = record.value == null ? '' : String(record.value);
+    }
+    return out;
+  }
+  if (attributes && typeof attributes === 'object') {
+    for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
+      out[key.toLowerCase()] = value == null ? '' : String(value);
+    }
+  }
+  return out;
+}
+
+function elementMatchesMaskSelector(tagName: string, attributes: unknown, selector: string): boolean {
+  const tag = tagName.toLowerCase();
+  const attrs = replayAttributeMap(attributes);
+  return selector.split(',').some((part) => {
+    const sel = part.trim();
+    if (sel === '*') return true;
+    if (sel === 'input' || sel === 'textarea') return tag === sel;
+    if (sel === '[contenteditable]') return Object.prototype.hasOwnProperty.call(attrs, 'contenteditable');
+    if (sel === '[data-ph-mask]') return Object.prototype.hasOwnProperty.call(attrs, 'data-ph-mask');
+    if (sel === '.ph-no-capture') return (attrs.class ?? '').split(/\s+/).includes('ph-no-capture');
+    if (sel === '[data-private-note]') return Object.prototype.hasOwnProperty.call(attrs, 'data-private-note');
+    if (sel === 'a[href^="mailto:"]') return tag === 'a' && (attrs.href ?? '').toLowerCase().startsWith('mailto:');
+    if (sel === 'form[action*="claim"]') return tag === 'form' && (attrs.action ?? '').toLowerCase().includes('claim');
+    if (sel === 'form[action*="my-lending"]') {
+      return tag === 'form' && (attrs.action ?? '').toLowerCase().includes('my-lending');
+    }
+    return false;
+  });
+}
+
+function maskReplayString(value: string): string {
+  return '*'.repeat(value.length);
+}
+
+function maskReplayAttributes(attributes: unknown): void {
+  if (!attributes || typeof attributes !== 'object') return;
+  if (Array.isArray(attributes)) {
+    for (const item of attributes) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const name = typeof record.name === 'string' ? record.name.toLowerCase() : '';
+      if (REPLAY_TEXT_ATTRS.has(name) && typeof record.value === 'string') {
+        record.value = maskReplayString(record.value);
+      }
+    }
+    return;
+  }
+  const record = attributes as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!REPLAY_TEXT_ATTRS.has(key.toLowerCase())) continue;
+    const value = record[key];
+    if (typeof value === 'string') record[key] = maskReplayString(value);
+  }
+}
+
+function isReplayElement(obj: Record<string, unknown>): boolean {
+  return typeof obj.tagName === 'string' || (obj.type === 2 && obj.attributes != null && typeof obj.attributes === 'object');
+}
+
+function selectorMasksAllText(selector: string): boolean {
+  return selector.split(',').some((part) => part.trim() === '*');
+}
+
+/**
+ * Applies maskTextSelector to an rrweb-style snapshot.
+ * '*' masks every text node, later mutation, and text attribute.
+ * A narrower selector masks that element and its descendants.
+ */
+export function maskReplaySnapshotText(
+  node: unknown,
+  selector: string = REPLAY_MASK_TEXT_SELECTOR,
+  depth = 0,
+  inherited = false,
+): void {
+  if (depth > 48 || node == null || typeof node !== 'object') return;
+  const maskAll = selectorMasksAllText(selector);
+  if (Array.isArray(node)) {
+    for (const item of node) maskReplaySnapshotText(item, selector, depth + 1, inherited || maskAll);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  const masked =
+    maskAll ||
+    inherited ||
+    (isReplayElement(obj) &&
+      elementMatchesMaskSelector(
+        typeof obj.tagName === 'string' ? obj.tagName : 'div',
+        obj.attributes,
+        selector,
+      ));
+  if (masked) {
+    if (typeof obj.textContent === 'string') obj.textContent = maskReplayString(obj.textContent);
+    maskReplayAttributes(obj.attributes);
+    if (
+      typeof obj.value === 'string' &&
+      typeof obj.id === 'number' &&
+      obj.name == null &&
+      typeof obj.tagName !== 'string' &&
+      obj.textContent == null
+    ) {
+      obj.value = maskReplayString(obj.value);
+    }
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === 'object') maskReplaySnapshotText(value, selector, depth + 1, masked);
+  }
+}
+
+function sanitizeReplaySnapshotHrefs(node: unknown, depth = 0): void {
+  if (depth > 8 || node == null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) sanitizeReplaySnapshotHrefs(item, depth + 1);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.href === 'string') {
+    const cleaned = sanitizeAnalyticsUrl(obj.href);
+    if (cleaned) obj.href = cleaned;
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === 'object') sanitizeReplaySnapshotHrefs(value, depth + 1);
+  }
 }
 
 function stripAutocaptureText(properties: Record<string, unknown>): void {
@@ -282,6 +445,8 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
       scrubEmailIdentity(nested as Record<string, unknown>);
     }
   }
+  maskReplaySnapshotText(properties.$snapshot_data, REPLAY_MASK_TEXT_SELECTOR);
+  sanitizeReplaySnapshotHrefs(properties.$snapshot_data);
   stripAutocaptureText(properties);
   sanitizeAutocaptureUrls(properties);
   const path = String(properties.$pathname || properties.$current_url || '');
@@ -310,10 +475,17 @@ function nestedPropertyBag(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-/** Drops emails, search text, sign-in fields, and auth-shaped keys from one property bag. */
-function scrubIdentityProperties(bag: Record<string, unknown>): void {
+/**
+ * Drops emails, search text, sign-in fields, and auth-shaped keys from one property bag.
+ * Person bags also drop protocol ids. Event properties keep distinct_id and token.
+ */
+function scrubIdentityProperties(bag: Record<string, unknown>, personBag = false): void {
   sanitizeUrlProperties(bag);
   for (const key of Object.keys(bag)) {
+    if (personBag && (isProtocolField(key) || SDK_PROPERTY_CONTROL_FIELDS.has(key))) {
+      delete bag[key];
+      continue;
+    }
     if (isPosthogReservedKey(key)) continue;
     if (isSensitiveAnalyticsPropertyKey(key)) {
       delete bag[key];
@@ -355,16 +527,29 @@ function finishPrivacyPayload(event: {
     scrubIdentityProperties(event.properties);
     const set = nestedPropertyBag(event.properties.$set);
     const once = nestedPropertyBag(event.properties.$set_once);
-    if (set) scrubIdentityProperties(set);
-    if (once) scrubIdentityProperties(once);
+    if (set) scrubIdentityProperties(set, true);
+    if (once) scrubIdentityProperties(once, true);
     for (const key of Object.keys(event.properties)) {
       if (key === '$ip' || key.startsWith('$exception')) delete event.properties[key];
     }
     event.properties.$geoip_disable = true;
   }
-  if (event.$set) scrubIdentityProperties(event.$set);
-  if (event.$set_once) scrubIdentityProperties(event.$set_once);
+  if (event.$set) scrubIdentityProperties(event.$set, true);
+  if (event.$set_once) scrubIdentityProperties(event.$set_once, true);
 }
+
+/** Added by the sanitizer. `$geoip_disable` asks PostHog to skip location enrichment for this event. */
+export type SanitizedCaptureProperties = {
+  $geoip_disable?: boolean;
+};
+
+export type SanitizedCaptureEvent<T> = T extends null
+  ? null
+  : T extends { properties?: infer P }
+    ? Omit<T, 'properties'> & {
+        properties: NonNullable<P> & SanitizedCaptureProperties;
+      }
+    : T;
 
 /** `$exception` autocapture is never sent. Exception properties are removed from every event. */
 export function suppressExceptionCapture<
@@ -386,8 +571,8 @@ export function sanitizeCaptureResult<
     $set?: Record<string, unknown>;
     $set_once?: Record<string, unknown>;
   } | null,
->(event: T): T {
-  if (!event) return event;
+>(event: T): SanitizedCaptureEvent<T> {
+  if (!event) return event as SanitizedCaptureEvent<T>;
   try {
     if (event.properties) sanitizePageviewProperties(event.properties);
   } catch {
@@ -398,7 +583,7 @@ export function sanitizeCaptureResult<
     }
   }
   finishPrivacyPayload(event);
-  return event;
+  return event as SanitizedCaptureEvent<T>;
 }
 
 function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
@@ -576,6 +761,34 @@ function isProtocolField(key: string): boolean {
   return key === 'token' || key === 'api_key' || key === 'distinct_id' || key === '$device_id';
 }
 
+/**
+ * posthog-js writes these on each event's properties. Move's live allowlist
+ * keeps every `$` key plus token, distinct_id, timestamp, uuid, offset, and
+ * api_key. `$current_url` and other `$` URL fields stay on the sanitizer.
+ */
+const SDK_PROPERTY_CONTROL_FIELDS = new Set([
+  'distinct_id',
+  'token',
+  'api_key',
+  'timestamp',
+  'uuid',
+  'offset',
+  '$device_id',
+  '$session_id',
+  '$window_id',
+  '$insert_id',
+  '$lib',
+  '$lib_version',
+  '$time',
+  '$sent_at',
+]);
+
+function controlValueForProperties(value: unknown): unknown {
+  const next = sanitizeOutboundValue(value, 'other');
+  if (next == null || next === '') return undefined;
+  return next;
+}
+
 function isPersonBag(key: string): boolean {
   return (
     key === 'person_properties' ||
@@ -587,7 +800,11 @@ function isPersonBag(key: string): boolean {
   );
 }
 
-/** Protocol ids stay on the request envelope. Nested search, auth, and token fields do not. */
+/**
+ * Protocol ids stay on the request envelope and inside event properties,
+ * where posthog-js puts distinct_id and token. Person bags still drop them.
+ * Emails, PRIVATE_ values, URL codes, and raw search text are still removed.
+ */
 function sanitizeOutboundValue(
   value: unknown,
   where: 'root' | 'event' | 'props' | 'person' | 'other' = 'root',
@@ -600,6 +817,11 @@ function sanitizeOutboundValue(
     const out: Record<string, unknown> = {};
     for (const [childKey, child] of Object.entries(value as Record<string, unknown>)) {
       const envelope = where === 'root' || where === 'event';
+      if (where === 'props' && SDK_PROPERTY_CONTROL_FIELDS.has(childKey)) {
+        const next = controlValueForProperties(child);
+        if (next !== undefined) out[childKey] = next;
+        continue;
+      }
       if (isProtocolField(childKey)) {
         if (envelope) out[childKey] = child;
         continue;

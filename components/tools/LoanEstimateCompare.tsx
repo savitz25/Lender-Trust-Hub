@@ -652,7 +652,7 @@ function ComparisonResults({
       />
 
       {/* Desktop comparison matrix */}
-      <section className="hidden lg:block" aria-labelledby="compare-matrix-heading">
+      <section className="hidden lg:block" aria-labelledby="compare-matrix-heading" data-ph-mask>
         <h2 id="compare-matrix-heading" className="mb-3 text-lg font-bold text-[#0A2540]">
           Side-by-side metrics
         </h2>
@@ -738,7 +738,7 @@ function ComparisonResults({
       </section>
 
       {/* Mobile: tabbed summary cards */}
-      <section className="lg:hidden" aria-labelledby="compare-mobile-heading">
+      <section className="lg:hidden" aria-labelledby="compare-mobile-heading" data-ph-mask>
         <h2 id="compare-mobile-heading" className="mb-3 text-lg font-bold text-[#0A2540]">
           Estimate snapshot
         </h2>

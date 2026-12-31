@@ -1,99 +1,89 @@
 'use client';
 
 import type { PostHog } from 'posthog-js';
-import { analyticsEnvironment, posthogHost, posthogKey, shouldEnablePosthog } from './environment';
-import { createPosthogClientGate } from './posthog-gate';
 import {
-  isReplayEvent,
-  maskReplayAttribute,
-  sanitizeCaptureResult,
-  sanitizeCapturedNetworkRequest,
-  installAnalyticsTransportGuard,
-  suppressExceptionCapture,
-} from './privacy';
+  analyticsEnvironment,
+  isPosthogExcludedPath,
+  posthogHonorsPrivacySignals,
+  posthogHost,
+  posthogProjectToken,
+  shouldEnablePosthog,
+} from './environment';
+import { createPosthogClientGate } from './posthog-gate';
+import { installAnalyticsTransportGuard, sanitizeCaptureResult } from './privacy';
 import { TRUSTHUB_HUB } from './trusthub-events';
 
+/**
+ * Live collection matching Move and Insurance. No consent popup and no survey popup.
+ * Page views are sent by PosthogPageviews on App Router pathname changes,
+ * so capture_pageview stays false and URLs are sanitized once.
+ * Session recording stays on. maskTextSelector '*' masks replay text,
+ * including later page changes, toasts, and portals. maskAllInputs covers
+ * typed fields. Password, file, hidden, and payment-style inputs are blocked.
+ */
+export const POSTHOG_INIT_CONFIG = {
+  person_profiles: 'identified_only',
+  capture_pageview: false,
+  capture_pageleave: true,
+  persistence: 'localStorage+cookie',
+  autocapture: true,
+  disable_session_recording: false,
+  disable_surveys: true,
+  session_recording: {
+    maskAllInputs: true,
+    maskInputOptions: {
+      password: true,
+      email: true,
+      text: true,
+      tel: true,
+      search: true,
+      number: true,
+      url: true,
+      textarea: true,
+    },
+    maskTextSelector: '*',
+    blockSelector:
+      'input[type="password"], input[type="file"], input[type="hidden"], input[autocomplete="cc-number"], input[autocomplete="cc-csc"], input[autocomplete="cc-exp"], input[name*="card"], input[name*="cvv"], input[name*="cvc"]',
+  },
+} as const;
+
 async function loadPosthog(): Promise<PostHog | null> {
-  const key = posthogKey();
-  if (!key) return null;
+  const token = posthogProjectToken();
+  if (!token) return null;
   installAnalyticsTransportGuard();
   const posthog = (await import('posthog-js')).default;
-  const superProperties = {
-    hub: TRUSTHUB_HUB,
-    environment: analyticsEnvironment(),
-  };
-  posthog.init(key, {
+  posthog.init(token, {
+    ...POSTHOG_INIT_CONFIG,
     api_host: posthogHost(),
-    person_profiles: 'identified_only',
-    capture_pageview: false,
-    capture_pageleave: true,
-    capture_exceptions: false,
-    respect_dnt: true,
-    persistence: 'localStorage+cookie',
-    // Privacy: replay DOM snapshots can carry saved private notes and search text
-    // echoed into result pages outside any mask selector, so session replay is off
-    // for this hub regardless of the shared project setting. Heatmaps and dead-click
-    // capture are off for the same reason.
-    disable_session_recording: true,
-    enable_heatmaps: false,
-    capture_heatmaps: false,
-    capture_dead_clicks: false,
-    mask_all_text: true,
-    autocapture: {
-      capture_copied_text: false,
-      capture_value_css_selector_allowlist: [],
-      element_allowlist: ['a', 'button', 'form'],
-      dom_event_allowlist: ['click', 'submit'],
-      element_attribute_ignorelist: ['value', 'data-searched-name'],
-    },
+    respect_dnt: posthogHonorsPrivacySignals(),
     before_send: (event) => {
-      try {
-        // Replay is disabled; drop any replay payload outright as defense in depth.
-        if (event && isReplayEvent(event.event)) return null;
-        const kept = suppressExceptionCapture(event);
-        if (!kept) return null;
-        return sanitizeCaptureResult(kept);
-      } catch {
-        return null;
-      }
-    },
-    session_recording: {
-      maskAllInputs: true,
-      maskInputOptions: {
-        password: true,
-        email: true,
-        text: true,
-        search: true,
-        textarea: true,
-        select: true,
-        tel: true,
-        number: true,
-        url: true,
-        hidden: true,
-      },
-      // Only relevant if replay is ever re-enabled in code: mask every text node.
-      maskTextSelector: '*',
-      maskAttributeFn: (name, value) => maskReplayAttribute(name, value),
-      maskCapturedNetworkRequestFn: (request) => sanitizeCapturedNetworkRequest(request),
+      if (typeof window !== 'undefined' && isPosthogExcludedPath(window.location.pathname)) return null;
+      return sanitizeCaptureResult(event);
     },
     loaded: (instance) => {
-      instance.register(superProperties);
+      instance.register({
+        hub: TRUSTHUB_HUB,
+        environment: analyticsEnvironment(),
+      });
+      if (isPosthogExcludedPath(window.location.pathname)) instance.stopSessionRecording();
     },
   });
-  try {
-    posthog.register(superProperties);
-  } catch {
-    // loaded() registers the same properties once the client is ready.
-  }
   return posthog;
 }
 
 const gate = createPosthogClientGate<PostHog>(loadPosthog);
 
+/** Already loaded client, if any. Does not initialize PostHog. */
+export function peekPosthogBrowser(): PostHog | null {
+  if (typeof window === 'undefined') return null;
+  return gate.peek();
+}
+
 export async function getPosthogBrowser(): Promise<PostHog | null> {
   try {
     if (typeof window === 'undefined') return null;
     if (!shouldEnablePosthog()) return null;
+    if (isPosthogExcludedPath(window.location.pathname)) return null;
     return await gate.get();
   } catch {
     return null;
