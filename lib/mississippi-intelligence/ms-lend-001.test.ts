@@ -81,7 +81,7 @@ test("Mississippi Ask does not invent a lender, broker, or originator census", (
   const mixed = parseLenderAsk("how many mortgage lenders in Mississippi");
   assert.match(mixed.failReason ?? "", /7,093/);
   assert.match(mixed.failReason ?? "", /not split/);
-  assert.equal(mixed.count ?? null, null);
+  assert.equal((mixed as { count?: number }).count ?? null, null);
   const rank = parseLenderAsk("best mortgage lender in Mississippi");
   assert.match(rank.failReason ?? "", /does not rank/);
   const banks = parseLenderAsk("Mississippi state-chartered banks");

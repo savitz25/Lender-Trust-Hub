@@ -25,6 +25,17 @@ import {
   nowIso,
   type LeWorkspaceReopen,
 } from '@/lib/my-lending/types';
+import { workspaceEligibleForCloud } from '@/lib/my-lending/account-upload';
+import { pushAccountOverflow } from '@/lib/my-lending/account-overflow';
+import { isOpaqueAccountId, rememberAccountPartition } from '@/lib/my-lending/device-partition';
+import { planGuestClaim } from '@/lib/my-lending/guest-claim';
+import {
+  durableImportAttemptId,
+  importAttemptCompleted,
+  markImportAttemptCompleted,
+  workspaceFingerprint,
+} from '@/lib/my-lending/guest-import-plan';
+import { normalizePlanOwner, ownerForNewPlan, staleAccountWrite } from '@/lib/my-lending/plan-owner';
 import {
   gateShortlistAdd,
   getShortlisted,
@@ -132,6 +143,7 @@ function writeStoreKey(
   state: MyLendingState
 ): { ok: true } | { ok: false; error: string } {
   if (!isBrowser()) return { ok: false, error: 'Not available on server' };
+  const owner = normalizePlanOwner(state.owner);
   const next: MyLendingState = {
     version: 3,
     activePlanId: state.activePlanId,
@@ -144,6 +156,7 @@ function writeStoreKey(
       .map(normalizeLender)
       .filter((l) => l.lenderSlug)
       .slice(0, MAX_SAVED_LENDERS),
+    ...(owner ? { owner } : {}),
   };
   try {
     localStorage.setItem(key, JSON.stringify(next));
@@ -161,32 +174,64 @@ function writeStoreKey(
 }
 
 /**
+ * Claim a guest-labelled workspace into this account.
+ * The account copy is written first. The guest key is removed only after that write succeeds.
+ * An unlabelled blob stays on the guest key and is not copied.
+ */
+function claimGuestWorkspace(accountId: string): boolean {
+  if (!isBrowser()) return false;
+  const guest = readStoreKey(MY_LENDING_STORE_KEY);
+  if (guest.owner !== 'guest' || isMyLendingStateEmpty(guest)) return false;
+  const fingerprint = workspaceFingerprint(guest);
+  if (importAttemptCompleted(accountId, fingerprint)) {
+    try {
+      localStorage.removeItem(MY_LENDING_STORE_KEY);
+    } catch {
+      // The account copy is already recorded. A later claim can remove the guest key.
+    }
+    return false;
+  }
+  durableImportAttemptId(accountId, fingerprint, () =>
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : '',
+  );
+  const account = readStoreKey(myLendingUserStoreKey(accountId));
+  const merged = planGuestClaim(account, guest, accountId);
+  if (!merged.claimed) return false;
+  const written = writeStoreKey(myLendingUserStoreKey(accountId), merged.kept);
+  if (!written.ok) return false;
+  if (merged.overflowPlans.length > 0 || merged.overflowLenders.length > 0) {
+    pushAccountOverflow(accountId, {
+      plans: merged.overflowPlans,
+      lenders: merged.overflowLenders,
+    });
+  }
+  try {
+    localStorage.removeItem(MY_LENDING_STORE_KEY);
+  } catch {
+    return false;
+  }
+  markImportAttemptCompleted(accountId, fingerprint);
+  return true;
+}
+
+/**
  * Switch storage namespace (guest ↔ signed-in).
- * One-way seed only: empty signed-in store receives a copy of guest data.
- * Guest store is never wiped. No multi-device plan merge.
+ * Only an opaque account id selects lth:my-lending:v1:user:{userId}.
+ * Guest-labelled research moves into that key. Unlabelled research stays on the guest key.
+ * Sign-out hides the account key and does not delete guest research.
  */
 export function setMyLendingStorageIdentity(userId: string | null): {
   mode: 'guest' | 'signed_in';
   seededFromGuest: boolean;
 } {
-  const next = userId?.trim() || null;
+  const trimmed = userId?.trim() || null;
+  const next = isOpaqueAccountId(trimmed) ? trimmed : null;
+  rememberAccountPartition(next);
   if (activeUserId === next) {
     return { mode: next ? 'signed_in' : 'guest', seededFromGuest: false };
   }
 
-  let seededFromGuest = false;
-  if (next) {
-    const userKey = myLendingUserStoreKey(next);
-    const userState = readStoreKey(userKey);
-    if (isMyLendingStateEmpty(userState)) {
-      const guest = readStoreKey(MY_LENDING_STORE_KEY);
-      if (!isMyLendingStateEmpty(guest)) {
-        writeStoreKey(userKey, guest);
-        seededFromGuest = true;
-      }
-    }
-  }
-
+  const seededFromGuest = next ? claimGuestWorkspace(next) : false;
   activeUserId = next;
   dispatchChange();
   return { mode: next ? 'signed_in' : 'guest', seededFromGuest };
@@ -194,9 +239,10 @@ export function setMyLendingStorageIdentity(userId: string | null): {
 
 /** Apply remote cloud payload into the active signed-in local cache. */
 export function replaceStateFromRemote(raw: MyLendingState): boolean {
+  if (!isOpaqueAccountId(activeUserId)) return false;
   const normalized = normalizeState(raw);
   if (!normalized) return false;
-  const result = writeStoreKey(currentStoreKey(), normalized);
+  const result = writeStoreKey(currentStoreKey(), { ...normalized, owner: activeUserId });
   if (result.ok) dispatchChange();
   return result.ok;
 }
@@ -338,11 +384,13 @@ function normalizeState(raw: unknown): MyLendingState | null {
     activePlanId = listNonArchived(plans)[0]?.id ?? null;
   }
 
+  const owner = normalizePlanOwner((parsed as { owner?: unknown }).owner);
   return {
     version: 3,
     activePlanId,
     plans,
     savedLenders: savedLenders.slice(0, MAX_SAVED_LENDERS),
+    ...(owner ? { owner } : {}),
   };
 }
 
@@ -352,13 +400,42 @@ function dispatchChange(): void {
 }
 
 export function loadState(): MyLendingState {
-  return readStoreKey(currentStoreKey());
+  const state = readStoreKey(currentStoreKey());
+  if (!activeUserId && state.owner && state.owner !== 'guest') return emptyState();
+  if (activeUserId && state.owner && state.owner !== activeUserId) return emptyState();
+  return state;
+}
+
+function stripOwner(state: MyLendingState): MyLendingState {
+  if (!state.owner) return state;
+  const next: MyLendingState = { ...state };
+  delete next.owner;
+  return next;
+}
+
+/** Signed-in writes belong to that account. Unlabelled device research stays unlabelled. */
+function stampWorkspaceOwner(next: MyLendingState, previous: MyLendingState): MyLendingState {
+  if (isOpaqueAccountId(activeUserId)) return { ...next, owner: activeUserId };
+  const labelled = ownerForNewPlan();
+  if (labelled === undefined) {
+    const prev = normalizePlanOwner(previous.owner);
+    return prev ? { ...next, owner: prev } : stripOwner(next);
+  }
+  const prev = normalizePlanOwner(previous.owner);
+  if (prev === 'guest' || (labelled === 'guest' && isMyLendingStateEmpty(previous) && !isMyLendingStateEmpty(next))) {
+    return { ...next, owner: 'guest' };
+  }
+  if (prev && prev !== 'guest') return stripOwner(next);
+  return stripOwner(next);
 }
 
 export function saveState(
   state: MyLendingState,
   opts?: { skipCloudPush?: boolean }
 ): { ok: true } | { ok: false; error: string } {
+  if (!isOpaqueAccountId(activeUserId) && staleAccountWrite(state.owner)) {
+    return { ok: false, error: 'account_mismatch' };
+  }
   const next: MyLendingState = {
     version: 3,
     activePlanId: state.activePlanId,
@@ -372,11 +449,17 @@ export function saveState(
       .filter((l) => l.lenderSlug)
       .slice(0, MAX_SAVED_LENDERS),
   };
-  const result = writeStoreKey(currentStoreKey(), next);
+  const stamped = stampWorkspaceOwner(next, readStoreKey(currentStoreKey()));
+  const result = writeStoreKey(currentStoreKey(), stamped);
   if (result.ok) {
     dispatchChange();
-    if (!opts?.skipCloudPush && activeUserId && cloudPushHandler) {
-      cloudPushHandler(activeUserId, next);
+    if (
+      !opts?.skipCloudPush &&
+      activeUserId &&
+      cloudPushHandler &&
+      workspaceEligibleForCloud(stamped.owner, activeUserId)
+    ) {
+      cloudPushHandler(activeUserId, stamped);
     }
   }
   return result;
@@ -1284,10 +1367,14 @@ export function updateSavedLeComparisonNotes(
   return saveState(state).ok;
 }
 
+function leReopenStorageKey(): string {
+  return activeUserId ? `${LE_WORKSPACE_REOPEN_KEY}:user:${activeUserId}` : LE_WORKSPACE_REOPEN_KEY;
+}
+
 export function stageLeWorkspaceReopen(payload: LeWorkspaceReopen): void {
   if (typeof window === 'undefined') return;
   try {
-    sessionStorage.setItem(LE_WORKSPACE_REOPEN_KEY, JSON.stringify(payload));
+    sessionStorage.setItem(leReopenStorageKey(), JSON.stringify(payload));
   } catch {
     /* private mode */
   }
@@ -1296,9 +1383,10 @@ export function stageLeWorkspaceReopen(payload: LeWorkspaceReopen): void {
 export function consumeLeWorkspaceReopen(): LeWorkspaceReopen | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = sessionStorage.getItem(LE_WORKSPACE_REOPEN_KEY);
+    const key = leReopenStorageKey();
+    const raw = sessionStorage.getItem(key);
     if (!raw) return null;
-    sessionStorage.removeItem(LE_WORKSPACE_REOPEN_KEY);
+    sessionStorage.removeItem(key);
     return JSON.parse(raw) as LeWorkspaceReopen;
   } catch {
     return null;

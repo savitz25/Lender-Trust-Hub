@@ -126,6 +126,8 @@ export type MyLendingState = {
   activePlanId: string | null;
   plans: FinancePlan[];
   savedLenders: SavedLender[];
+  /** guest, or the opaque account id that owns this blob. Missing means unknown. */
+  owner?: 'guest' | string;
 };
 
 /** Workspace list sort for V1.1 organization */

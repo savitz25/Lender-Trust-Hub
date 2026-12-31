@@ -67,7 +67,8 @@ export function SaveLenderButton({
   const [error, setError] = useState<string | null>(null);
   const [fullPanel, setFullPanel] = useState<SavedLender[] | null>(null);
   const [keepOpen, setKeepOpen] = useState(false);
-  const [releaseAdmitted, setReleaseAdmitted] = useState(false);
+  const [admission, setAdmission] = useState<{ slug: string; admitted: boolean } | null>(null);
+  const releaseAdmitted = Boolean(parentHandoff && admission?.slug === lenderSlug && admission.admitted);
   const [retryIntent, setRetryIntent] = useState<HandoffIntent | null>(null);
   const handoffRequest = useRef<AbortController | null>(null);
 
@@ -127,14 +128,13 @@ export function SaveLenderButton({
   useEffect(() => {
     if (!parentHandoff) return;
     let cancelled = false;
-    setReleaseAdmitted(false);
     void fetch(`/api/my-lending/profile-save?slug=${encodeURIComponent(lenderSlug)}`)
       .then((response) => (response.ok ? response.json() : null))
       .then((body: { admitted?: boolean } | null) => {
-        if (!cancelled) setReleaseAdmitted(body?.admitted === true);
+        if (!cancelled) setAdmission({ slug: lenderSlug, admitted: body?.admitted === true });
       })
       .catch(() => {
-        if (!cancelled) setReleaseAdmitted(false);
+        if (!cancelled) setAdmission({ slug: lenderSlug, admitted: false });
       });
     return () => {
       cancelled = true;

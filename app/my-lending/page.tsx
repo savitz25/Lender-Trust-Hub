@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
+import { AccountControls } from '@/components/my-lending/account-controls';
 import { GuestLendingHq } from '@/components/my-lending/guest-lending-hq';
 import { HandoffStatusBanner } from '@/components/my-lending/handoff-status-banner';
+import { ReturnToMyTrustHub } from '@/components/my-lending/return-to-my-trusthub';
 import { TrustMark } from '@/components/network/trust-mark';
 import { MyLendingReturnTracker } from '@/components/analytics/my-lending-return-tracker';
 
@@ -41,6 +43,10 @@ export default function MyLendingPage() {
           <div className="mt-4">
             <HandoffStatusBanner />
           </div>
+          <div className="mt-3">
+            <ReturnToMyTrustHub />
+          </div>
+          <AccountControls />
         </Suspense>
         <p className="mt-3 text-sm text-zinc-500">
           <Link

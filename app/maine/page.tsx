@@ -23,7 +23,7 @@ export default function MaineLenderPage() {
     <nav aria-label="Breadcrumb" className="mb-4 text-sm"><Link href="/" className="underline">Home</Link><span aria-hidden="true"> / </span>Maine research</nav>
     <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">State intelligence · Maine BCCP</p>
     <h1 className="mt-3 text-4xl font-bold tracking-tight">Maine mortgage and consumer-credit evidence</h1>
-    <p className="mt-5 text-lg text-slate-700">Maine's Bureau of Consumer Credit Protection (BCCP) administers nonbank consumer-credit license classes, including supervised lenders, loan brokers, and mortgage loan originators through NMLS. HMDA reports activity on Maine properties. Neither an NMLS identity nor HMDA activity proves a current Maine license.</p>
+    <p className="mt-5 text-lg text-slate-700">Maine&apos;s Bureau of Consumer Credit Protection (BCCP) administers nonbank consumer-credit license classes, including supervised lenders, loan brokers, and mortgage loan originators through NMLS. HMDA reports activity on Maine properties. Neither an NMLS identity nor HMDA activity proves a current Maine license.</p>
 
     <section className="mt-10 grid gap-4 sm:grid-cols-3" aria-label="Maine evidence summary">
       <div className="rounded-xl border p-5"><p className="text-sm text-slate-600">Current BCCP license status</p><p className="mt-2 text-2xl font-bold">Live verification</p><p className="mt-2 text-sm">Company, branch, and MLO person records are separate; roster rows and counts NOT_ACQUIRED.</p></div>
@@ -32,7 +32,7 @@ export default function MaineLenderPage() {
     </section>
 
     <section className="mt-12" id="licenses"><h2 className="text-2xl font-semibold">BCCP licensing classes</h2>
-      <p className="mt-3 text-slate-700">BCCP's {source(BCCP, 'licensee search')} sends NMLS status checks to {source(NMLS_ACCESS, 'NMLS Consumer Access')}. It lists mortgage loan originators, supervised lenders (including mortgage lenders and servicers as well as other consumer-credit businesses), and loan brokers, among other NMLS classes. {source(SUPERVISED, 'Supervised-lender requirements')} are broader than a mortgage-only lender category. {source(NMLS_INFO, 'BCCP NMLS information')} states that NMLS is the application and licensing system; an NMLS identity by itself is not state authority.</p>
+      <p className="mt-3 text-slate-700">BCCP&apos;s {source(BCCP, 'licensee search')} sends NMLS status checks to {source(NMLS_ACCESS, 'NMLS Consumer Access')}. It lists mortgage loan originators, supervised lenders (including mortgage lenders and servicers as well as other consumer-credit businesses), and loan brokers, among other NMLS classes. {source(SUPERVISED, 'Supervised-lender requirements')} are broader than a mortgage-only lender category. {source(NMLS_INFO, 'BCCP NMLS information')} states that NMLS is the application and licensing system; an NMLS identity by itself is not state authority.</p>
       <ul className="mt-4 list-disc space-y-2 pl-6 text-sm"><li>Company authorization: NOT_ACQUIRED as a current roster.</li><li>Branch licenses: NOT_ACQUIRED as a separate current roster.</li><li>MLO person licenses: NOT_ACQUIRED as a separate current roster.</li><li>Loan brokers and non-mortgage BCCP classes: NOT_ACQUIRED; not counted as mortgage lenders.</li></ul>
     </section>
 

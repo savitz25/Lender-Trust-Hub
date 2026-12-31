@@ -255,7 +255,7 @@ test('identify, pageview, and custom event payloads drop email, search, and auth
   assert.equal(identifyJson.includes('auth-secret-value'), false);
   assert.equal(identifyJson.includes('998877'), false);
   assert.equal(identifyJson.includes('203.0.113.10'), false);
-  assert.equal(identify?.properties?.$geoip_disable, true);
+  assert.equal((identify?.properties as { $geoip_disable?: boolean } | undefined)?.$geoip_disable, true);
   assert.equal(identify?.properties?.$ip, undefined);
   assert.match(String(identify?.properties?.$current_url), /state=FL/);
   assert.equal(String(identify?.properties?.$current_url).includes('q='), false);
@@ -274,7 +274,7 @@ test('identify, pageview, and custom event payloads drop email, search, and auth
   assert.equal(pageview?.event, '$pageview');
   assert.equal(pageJson.includes(secret), false);
   assert.equal(pageJson.includes(email), false);
-  assert.equal(pageview?.properties?.$geoip_disable, true);
+  assert.equal((pageview?.properties as { $geoip_disable?: boolean } | undefined)?.$geoip_disable, true);
 
   const custom = sanitizeCaptureResult({
     event: 'search_submitted',
@@ -329,7 +329,7 @@ test('sdk privacy 002 strips auth properties, adversarial urls, and private attr
   assert.equal(json.includes('654321'), false);
   assert.equal(json.includes('PRIVATE_'), false);
   assert.equal(event?.properties?.stateCode, 'FL');
-  assert.equal(event?.properties?.$geoip_disable, true);
+  assert.equal((event?.properties as { $geoip_disable?: boolean } | undefined)?.$geoip_disable, true);
 });
 
 test('sdk privacy 003 strips encoded urls and nested flag fields', () => {
