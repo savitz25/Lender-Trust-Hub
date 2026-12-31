@@ -1,10 +1,10 @@
 {
   "name": "lender-trust-hub",
   "version": "1.0.0",
-  "description": "LenderTrustHub.com \u2014 Independent directory of verified mortgage lenders with interactive calculators",
+  "description": "LenderTrustHub.com — Independent directory of verified mortgage lenders with interactive calculators",
   "private": true,
   "scripts": {
-    "test:my-lending": "tsx --test lib/my-lending/*.test.ts",
+    "test:my-lending": "tsx --test lib/my-lending/*.test.ts lib/my-lending/linking/*.test.ts lib/my-lending/linking/*.test.mts lib/supabase/service-role-target.test.ts",
     "test:analytics-privacy": "tsx --test lib/analytics/privacy.test.ts lib/analytics/environment.test.ts",
     "test:lender-compare-star-001": "tsx --test scripts/test-lender-compare-star-001.mts",
     "test:sd-lend-001": "node --test scripts/test-south-dakota-lender.test.mjs",
@@ -110,10 +110,12 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
+    "pg": "^8.23.1",
     "tailwindcss": "^4",
     "tsx": "^4.19.3",
     "typescript": "^5"
