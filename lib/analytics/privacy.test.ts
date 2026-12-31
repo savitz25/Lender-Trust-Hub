@@ -121,10 +121,26 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputOptions.url, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputOptions.textarea, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskTextSelector, '*');
+  assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskTextFn, 'function');
+  assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskInputFn, 'function');
+  assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn, 'function');
+  assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskTextFn('85000'), '*****');
+  assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputFn('zt9k3@replay.test'), '*'.repeat('zt9k3@replay.test'.length));
+  const maskedNow = POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn('aria-valuenow', '37.4');
+  assert.equal(maskedNow.includes('37.4'), false);
+  const maskedStyle = POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn('style', 'width: 62.333%; background-color: rgb(20, 184, 166);');
+  assert.equal(maskedStyle.includes('62.333'), false);
+  assert.match(maskedStyle, /width:\s*0%/);
+  assert.equal(
+    POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn('aria-label', 'Debt-to-income result'),
+    'Debt-to-income result',
+  );
   assert.equal(REPLAY_MASK_TEXT_SELECTOR, '*');
   const source = readFileSync(path.join(HERE, 'posthog-browser.ts'), 'utf8');
   assert.match(source, /disable_session_recording:\s*false/);
   assert.match(source, /maskTextSelector:\s*'\*'/);
+  assert.match(source, /maskTextFn:/);
+  assert.match(source, /maskAttributeFn:/);
   assert.match(source, /installAnalyticsTransportGuard/);
   assert.match(source, /sanitizeCaptureResult/);
   assert.match(source, /isPosthogExcludedPath/);
@@ -342,7 +358,7 @@ test('admin and auth callback paths are excluded and signed-out identity is null
   const privacy = readFileSync(path.join(HERE, '../../app/privacy/page.tsx'), 'utf8');
   assert.match(privacy, /session recording/i);
   assert.match(privacy, /opaque account identifier/);
-  assert.match(privacy, /Do Not Track and Global Privacy\s+Control are ignored/);
+  assert.match(privacy, /Do Not Track and Global Privacy\s+Control turn analytics off/);
   assert.equal(privacy.includes('A project key alone does not start tracking'), false);
 });
 
@@ -415,6 +431,47 @@ test('transport guard keeps posthog-js distinct_id and token inside event proper
   assert.equal(/person@example\.com|nested@example\.com|PRIVATE_|origination\+fee|abc123|AuthZ9x7|raw lender/.test(body), false);
 });
 
+test('replay transport leaves snapshot batches unchanged', () => {
+  const packed = 'snapshot-bytes?keep%ZZ%this-and-$85,000';
+  const raw = JSON.stringify({
+    api_key: 'phc_test_project',
+    batch: [
+      {
+        event: '$snapshot',
+        properties: {
+          distinct_id: '11111111-1111-4111-8111-111111111111',
+          $snapshot_data: [{ cv: '2024-10', data: packed }],
+        },
+      },
+    ],
+  });
+  assert.equal(sanitizeAnalyticsRequestBody(raw), raw);
+
+  const mixed = sanitizeAnalyticsRequestBody(
+    JSON.stringify({
+      api_key: 'phc_test_project',
+      batch: [
+        {
+          event: '$snapshot',
+          properties: { $snapshot_data: [{ cv: '2024-10', data: packed }] },
+        },
+        {
+          event: '$pageview',
+          properties: {
+            distinct_id: '11111111-1111-4111-8111-111111111111',
+            email: 'person@example.com',
+            note: 'PRIVATE_PLAN_NOTE',
+          },
+        },
+      ],
+    }),
+  );
+  assert.ok(mixed);
+  assert.equal(mixed.includes(packed), true);
+  assert.equal(mixed.includes('%ZZ'), true);
+  assert.equal(/person@example\.com|PRIVATE_/.test(mixed), false);
+});
+
 test('personal finance displays are masked', () => {
   const read = (rel: string) => readFileSync(path.join(HERE, rel), 'utf8');
   const hq = read('../../components/my-lending/guest-lending-hq.tsx');
@@ -437,5 +494,10 @@ test('personal finance displays are masked', () => {
   assert.match(compare, /compare-matrix-heading/);
   assert.match(compare, /data-ph-mask/);
   assert.match(metrics, /data-ph-mask/);
-  assert.equal(hq.includes('Status for {l.lenderName}'), false);
+  assert.match(hq, /data-ph-mask[\s\S]{0,6000}Status for \{l\.lenderName\}/);
+  const dti = read('../../components/DTIAnalyzer.tsx');
+  assert.match(dti, /aria-label="Debt-to-income result"/);
+  assert.match(dti, /aria-valuetext=\{`\$\{status\.label\}/);
+  assert.match(dti, /data-ph-mask/);
+  assert.match(dti, /width: `\$\{Math\.min\(\(dti \/ 60\) \* 100, 100\)\}%`/);
 });

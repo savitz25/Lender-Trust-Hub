@@ -55,7 +55,7 @@ export default function PrivacyPage() {
         session recordings. Displayed emails and private notes are masked. Admin screens and
         sign-in callback routes are not collected. This site does not set how long events are
         kept. Retention follows the PostHog project settings. Do Not Track and Global Privacy
-        Control are ignored unless a separate operator control is set. This disclosure is not a
+        Control turn analytics off. This disclosure is not a
         record of visitor consent. A cookie banner is not shown.
       </p>
       <h2>Contact</h2>

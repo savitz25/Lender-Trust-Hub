@@ -42,12 +42,11 @@ export function posthogHost(): string {
 }
 
 /**
- * GPC and Do Not Track do not block PostHog unless this is exactly `honor`.
- * Unset, blank, and every other value keep today's behavior: those signals are ignored.
- * Do not trim.
+ * Do Not Track and Global Privacy Control turn analytics off.
+ * The privacy page states that policy. No operator flag is required.
  */
 export function posthogHonorsPrivacySignals(): boolean {
-  return process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS === 'honor';
+  return true;
 }
 
 export type BrowserPrivacySignals = { gpc: boolean; dnt: string | null };

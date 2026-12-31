@@ -1454,8 +1454,8 @@ function LenderList({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="sr-only" htmlFor={`status-${l.id}`}>
-                Lender research status
+              <label className="sr-only" htmlFor={`status-${l.id}`} data-ph-mask>
+                Status for {l.lenderName}
               </label>
               <select
                 id={`status-${l.id}`}

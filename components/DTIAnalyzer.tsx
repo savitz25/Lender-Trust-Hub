@@ -35,39 +35,39 @@ export default function DTIAnalyzer() {
  <p className="text-sm text-zinc-500">Visual DTI meter with personalized tips.</p>
  </CardHeader>
  <CardContent className="space-y-6">
- <div className="space-y-4">
+ <div className="space-y-4" data-ph-mask>
  <div>
  <div className="mb-2 flex justify-between text-sm">
  <span>Annual Income</span>
- <span className="font-bold text-[#059669]">{formatCurrency(income)}</span>
+ <span className="font-bold text-[#059669]" data-ph-mask>{formatCurrency(income)}</span>
  </div>
  <Slider value={[income]} min={30000} max={250000} step={5000} onValueChange={(v) => setIncome(v[0])} aria-label="Annual income" />
  </div>
  <div>
  <div className="mb-2 flex justify-between text-sm">
  <span>Housing Payment</span>
- <span className="font-bold">{formatCurrency(housing)}/mo</span>
+ <span className="font-bold" data-ph-mask>{formatCurrency(housing)}/mo</span>
  </div>
  <Slider value={[housing]} min={0} max={5000} step={50} onValueChange={(v) => setHousing(v[0])} aria-label="Monthly housing payment" />
  </div>
  <div>
  <div className="mb-2 flex justify-between text-sm">
  <span>Car Loan</span>
- <span className="font-bold">{formatCurrency(carLoan)}/mo</span>
+ <span className="font-bold" data-ph-mask>{formatCurrency(carLoan)}/mo</span>
  </div>
  <Slider value={[carLoan]} min={0} max={1000} step={25} onValueChange={(v) => setCarLoan(v[0])} aria-label="Monthly car loan payment" />
  </div>
  <div>
  <div className="mb-2 flex justify-between text-sm">
  <span>Credit Cards</span>
- <span className="font-bold">{formatCurrency(creditCards)}/mo</span>
+ <span className="font-bold" data-ph-mask>{formatCurrency(creditCards)}/mo</span>
  </div>
  <Slider value={[creditCards]} min={0} max={1000} step={25} onValueChange={(v) => setCreditCards(v[0])} aria-label="Monthly credit card payments" />
  </div>
  <div>
  <div className="mb-2 flex justify-between text-sm">
  <span>Student Loans</span>
- <span className="font-bold">{formatCurrency(studentLoans)}/mo</span>
+ <span className="font-bold" data-ph-mask>{formatCurrency(studentLoans)}/mo</span>
  </div>
  <Slider value={[studentLoans]} min={0} max={1000} step={25} onValueChange={(v) => setStudentLoans(v[0])} aria-label="Monthly student loan payments" />
  </div>
@@ -86,12 +86,15 @@ export default function DTIAnalyzer() {
  aria-valuenow={Math.round(dti)}
  aria-valuemin={0}
  aria-valuemax={60}
+ aria-valuetext={`${status.label}, ${dti.toFixed(1)} percent`}
  aria-label="Debt-to-income result"
+ data-ph-mask
  >
  <motion.div
  className="absolute inset-y-0 left-0 rounded-full"
- style={{ backgroundColor: status.color }}
- animate={{ width: `${Math.min(dti / 60 * 100, 100)}%` }}
+ data-ph-mask
+ style={{ backgroundColor: status.color, width: `${Math.min((dti / 60) * 100, 100)}%` }}
+ animate={{ width: `${Math.min((dti / 60) * 100, 100)}%` }}
  transition={{ type: 'spring', stiffness: 100 }}
  />
  <div className="absolute left-[46.7%] top-0 h-full w-px bg-zinc-400" title="36% guideline" />

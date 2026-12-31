@@ -222,10 +222,66 @@ export function sanitizeCapturedNetworkRequest<T extends { name?: string }>(requ
   return request;
 }
 
+/** Attributes whose text can reconstruct income, debts, DTI, or typed values. */
+export const REPLAY_VALUE_ATTRIBUTES = [
+  'aria-valuenow',
+  'aria-valuetext',
+  'aria-label',
+  'title',
+  'placeholder',
+  'value',
+  'alt',
+  'label',
+] as const;
+
+const REPLAY_VALUE_ATTRIBUTE_SET = new Set<string>(REPLAY_VALUE_ATTRIBUTES);
+
+/** Positioning declarations that encode a slider or the DTI bar. Colors stay. */
+const REPLAY_STYLE_POSITION = /(width|min-width|max-width|height|left|right|top|bottom|flex-basis|transform)\s*:\s*[^;]*/gi;
+
+export function maskReplayStyleValue(value: string): string {
+  return value.replace(REPLAY_STYLE_POSITION, (part) => part.replace(/\d+(?:\.\d+)?/g, '0'));
+}
+
+/**
+ * Recorder-time attribute mask. Runs from session_recording.maskAttributeFn
+ * before rrweb compresses the snapshot. aria-label is masked when it carries
+ * a value (digits, money, percent, email) or sits in a data-ph-mask region.
+ * Static control names stay so the live accessible name is not the thing we strip.
+ */
+export function maskReplayDomAttribute(
+  name: string,
+  value: string,
+  element?: Element,
+  maskedRegion = false,
+): string {
+  const lower = name.toLowerCase();
+  if (
+    lower === 'aria-valuenow' ||
+    lower === 'aria-valuetext' ||
+    lower === 'value' ||
+    lower === 'placeholder' ||
+    lower === 'title' ||
+    lower === 'alt' ||
+    lower === 'label'
+  ) {
+    return '*'.repeat(value.length);
+  }
+  if (lower === 'aria-label') {
+    const inMask = maskedRegion || Boolean(element?.closest?.('[data-ph-mask]'));
+    if (inMask || /[@$%]|\d/.test(value)) return '*'.repeat(value.length);
+    return value;
+  }
+  if (lower === 'style') return maskReplayStyleValue(value);
+  return value;
+}
+
 /** Session replay attribute mask. Leaves class/id alone and strips search text from URLs. */
 export function maskReplayAttribute(name: string, value: string): string {
   const lower = name.toLowerCase();
-  if (lower === 'data-searched-name' || lower === 'value') return '';
+  if (REPLAY_VALUE_ATTRIBUTE_SET.has(lower) || lower === 'data-searched-name' || lower === 'style') {
+    return maskReplayDomAttribute(lower, value);
+  }
   if (lower === 'href' || lower === 'src' || lower === 'action' || lower === 'formaction') {
     return sanitizeAnalyticsUrl(value) ?? value.split('#')[0]?.split('?')[0] ?? value;
   }
@@ -261,7 +317,7 @@ export function stripElementsChainText(chain: string): string {
 /** Same selector as session_recording.maskTextSelector. Kept in sync by privacy.test.ts. */
 export const REPLAY_MASK_TEXT_SELECTOR = '*';
 
-const REPLAY_TEXT_ATTRS = new Set(['aria-label', 'title', 'alt', 'value', 'placeholder', 'label']);
+const REPLAY_TEXT_ATTRS = new Set<string>([...REPLAY_VALUE_ATTRIBUTES, 'style', 'data-searched-name']);
 
 function replayAttributeMap(attributes: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -314,7 +370,7 @@ function maskReplayAttributes(attributes: unknown): void {
       const record = item as Record<string, unknown>;
       const name = typeof record.name === 'string' ? record.name.toLowerCase() : '';
       if (REPLAY_TEXT_ATTRS.has(name) && typeof record.value === 'string') {
-        record.value = maskReplayString(record.value);
+        record.value = maskReplayDomAttribute(name, record.value, undefined, true);
       }
     }
     return;
@@ -323,7 +379,7 @@ function maskReplayAttributes(attributes: unknown): void {
   for (const key of Object.keys(record)) {
     if (!REPLAY_TEXT_ATTRS.has(key.toLowerCase())) continue;
     const value = record[key];
-    if (typeof value === 'string') record[key] = maskReplayString(value);
+    if (typeof value === 'string') record[key] = maskReplayDomAttribute(key, value, undefined, true);
   }
 }
 
@@ -378,6 +434,37 @@ export function maskReplaySnapshotText(
   for (const value of Object.values(obj)) {
     if (value && typeof value === 'object') maskReplaySnapshotText(value, selector, depth + 1, masked);
   }
+}
+
+/** Partial rrweb compression (cv / gzip string fields) is already packed. Do not scrub it. */
+function snapshotRecordIsCompressed(node: unknown): boolean {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.cv === 'string') return true;
+  if (typeof obj.data === 'string') return true;
+  const data = obj.data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const fields = data as Record<string, unknown>;
+    if (
+      typeof fields.texts === 'string' ||
+      typeof fields.attributes === 'string' ||
+      typeof fields.adds === 'string' ||
+      typeof fields.removes === 'string'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function maskUncompressedSnapshot(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) maskUncompressedSnapshot(item);
+    return;
+  }
+  if (snapshotRecordIsCompressed(node)) return;
+  maskReplaySnapshotText(node, REPLAY_MASK_TEXT_SELECTOR);
+  sanitizeReplaySnapshotHrefs(node);
 }
 
 function sanitizeReplaySnapshotHrefs(node: unknown, depth = 0): void {
@@ -445,8 +532,9 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
       scrubEmailIdentity(nested as Record<string, unknown>);
     }
   }
-  maskReplaySnapshotText(properties.$snapshot_data, REPLAY_MASK_TEXT_SELECTOR);
-  sanitizeReplaySnapshotHrefs(properties.$snapshot_data);
+  // Compressed replay payloads are masked in the recorder, before gzip.
+  // Walking them here cannot see attributes and must not rewrite packed bytes.
+  maskUncompressedSnapshot(properties.$snapshot_data);
   stripAutocaptureText(properties);
   sanitizeAutocaptureUrls(properties);
   const path = String(properties.$pathname || properties.$current_url || '');
@@ -814,6 +902,9 @@ function sanitizeOutboundValue(
     return value.map((item) => sanitizeOutboundValue(item, itemWhere));
   }
   if (value && typeof value === 'object') {
+    if (isAnalyticsEventRecord(value) && isReplayEvent(String(value.event))) {
+      return value;
+    }
     const out: Record<string, unknown> = {};
     for (const [childKey, child] of Object.entries(value as Record<string, unknown>)) {
       const envelope = where === 'root' || where === 'event';
@@ -845,6 +936,28 @@ function sanitizeOutboundValue(
   return value;
 }
 
+function isAnalyticsEventRecord(value: unknown): value is { event: string } {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && typeof (value as { event?: unknown }).event === 'string';
+}
+
+function analyticsEventsInBody(parsed: unknown): Array<{ event: string }> {
+  if (isAnalyticsEventRecord(parsed)) return [parsed];
+  if (!parsed || typeof parsed !== 'object') return [];
+  const obj = parsed as Record<string, unknown>;
+  const lists = [obj.batch, obj.events, obj.data];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    const events = list.filter(isAnalyticsEventRecord);
+    if (events.length > 0) return events;
+  }
+  return [];
+}
+
+/**
+ * Replay batches are not URL text. A compressed snapshot string can contain
+ * "?" and stray "%" bytes. Rewriting or decodeURIComponent-dropping those
+ * bytes corrupts the batch. Property stripping applies only to non-snapshot events.
+ */
 export function sanitizeAnalyticsRequestBody(body: string): string | null {
   let parsed: unknown;
   try {
@@ -852,12 +965,17 @@ export function sanitizeAnalyticsRequestBody(body: string): string | null {
   } catch {
     return null;
   }
+  const events = analyticsEventsInBody(parsed);
+  const replay = events.some((event) => isReplayEvent(event.event));
+  const plain = events.some((event) => !isReplayEvent(event.event));
+  if (replay && !plain) return body;
   let encoded: string;
   try {
     encoded = JSON.stringify(sanitizeOutboundValue(parsed));
   } catch {
     return null;
   }
+  if (replay) return encoded;
   let decoded = encoded;
   try {
     decoded = decodeURIComponent(encoded);
@@ -917,6 +1035,26 @@ function sanitizeDestinationUrl(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+function textLooksLikeReplay(text: string): boolean {
+  return text.includes('"$snapshot"') || text.includes('"$snapshot_items"') || text.includes('"$heatmap"') || text.includes('"$$heatmap"');
+}
+
+function bytesLookLikeReplay(bytes: Uint8Array): boolean {
+  try {
+    return textLooksLikeReplay(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+  } catch {
+    return false;
+  }
+}
+
+function originalEncoded(bytes: Uint8Array): { body: BodyInit; contentType: string; gzip: boolean } {
+  return {
+    body: bytesToArrayBuffer(bytes),
+    contentType: isGzipBytes(bytes) ? 'text/plain' : 'application/json',
+    gzip: isGzipBytes(bytes),
+  };
 }
 
 function emptyAnalyticsResponse(): Response {
@@ -1131,11 +1269,22 @@ export function installAnalyticsTransportGuard(): void {
       if (bytes === 'unsupported') return emptyAnalyticsResponse();
       if (bytes == null) return forwardFetch(input, init, safeUrl, null);
       const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return emptyAnalyticsResponse();
+      if (!decoded) {
+        if (bytesLookLikeReplay(bytes)) return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        return emptyAnalyticsResponse();
+      }
       const next = sanitizeAnalyticsRequestBody(decoded.text);
-      if (next == null) return emptyAnalyticsResponse();
+      if (next == null) {
+        if (textLooksLikeReplay(decoded.text) || bytesLookLikeReplay(bytes)) {
+          return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        }
+        return emptyAnalyticsResponse();
+      }
       const encoded = await encodePlaintext(next, decoded.kind);
-      if (!encoded) return emptyAnalyticsResponse();
+      if (!encoded) {
+        if (textLooksLikeReplay(decoded.text)) return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        return emptyAnalyticsResponse();
+      }
       return forwardFetch(input, init, safeUrl, encoded);
     })().catch(() => emptyAnalyticsResponse());
   };
@@ -1178,9 +1327,44 @@ export function installAnalyticsTransportGuard(): void {
       finishBlockedRequest(this);
       return;
     }
+    const postBytes = async (payload: Uint8Array): Promise<void> => {
+      const decoded = await plaintextFromBytes(payload);
+      const replay = !decoded ? bytesLookLikeReplay(payload) : textLooksLikeReplay(decoded.text) || bytesLookLikeReplay(payload);
+      if (!decoded || replay && sanitizeAnalyticsRequestBody(decoded.text) == null) {
+        if (!replay) return;
+        const packed = originalEncoded(payload);
+        await originalFetch(safeUrl, {
+          method: 'POST',
+          body: packed.body,
+          headers: {
+            'content-type': packed.contentType,
+            ...(packed.gzip ? { 'content-encoding': 'gzip' } : {}),
+          },
+          keepalive: true,
+        });
+        return;
+      }
+      const next = sanitizeAnalyticsRequestBody(decoded.text);
+      if (next == null) return;
+      const encoded = await encodePlaintext(next, decoded.kind);
+      if (!encoded) return;
+      await originalFetch(safeUrl, {
+        method: 'POST',
+        body: encoded.body,
+        headers: {
+          'content-type': encoded.contentType,
+          ...(encoded.gzip ? { 'content-encoding': 'gzip' } : {}),
+        },
+        keepalive: true,
+      });
+    };
     if (typeof body === 'string') {
       const next = sanitizeAnalyticsRequestBody(body);
       if (next == null) {
+        if (textLooksLikeReplay(body)) {
+          originalSend.call(this, body);
+          return;
+        }
         finishBlockedRequest(this);
         return;
       }
@@ -1196,28 +1380,34 @@ export function installAnalyticsTransportGuard(): void {
             ? bytesFromParts(blobParts.get(body) || [], blobParts)
             : null;
     finishBlockedRequest(this);
-    if (!bytes) return;
-    void (async () => {
-      const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return;
-      const next = sanitizeAnalyticsRequestBody(decoded.text);
-      if (next == null) return;
-      const encoded = await encodePlaintext(next, decoded.kind);
-      if (!encoded) return;
-      await originalFetch(safeUrl, {
-        method: 'POST',
-        body: encoded.body,
-        headers: { 'content-type': encoded.contentType },
-        keepalive: true,
-      });
-    })();
+    if (bytes) {
+      void postBytes(bytes);
+      return;
+    }
+    if (body instanceof Blob) {
+      void body.arrayBuffer().then((buf) => postBytes(new Uint8Array(buf)));
+    }
   } as typeof xhrProto.send;
 
   if (typeof navigator.sendBeacon === 'function') {
     const originalBeacon = navigator.sendBeacon.bind(navigator);
     const deliver = async (safeUrl: string, bytes: Uint8Array): Promise<void> => {
       const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return;
+      const replay = decoded ? textLooksLikeReplay(decoded.text) : bytesLookLikeReplay(bytes);
+      if (!decoded || !sanitizeAnalyticsRequestBody(decoded.text)) {
+        if (!replay) return;
+        const packed = originalEncoded(bytes);
+        await originalFetch(safeUrl, {
+          method: 'POST',
+          body: packed.body,
+          headers: {
+            'content-type': packed.contentType,
+            ...(packed.gzip ? { 'content-encoding': 'gzip' } : {}),
+          },
+          keepalive: true,
+        });
+        return;
+      }
       const next = sanitizeAnalyticsRequestBody(decoded.text);
       if (next == null) return;
       const encoded = await encodePlaintext(next, decoded.kind);

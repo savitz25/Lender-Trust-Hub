@@ -10,17 +10,22 @@ import {
   shouldEnablePosthog,
 } from './environment';
 import { createPosthogClientGate } from './posthog-gate';
-import { installAnalyticsTransportGuard, sanitizeCaptureResult } from './privacy';
+import { installAnalyticsTransportGuard, maskReplayDomAttribute, sanitizeCaptureResult } from './privacy';
 import { TRUSTHUB_HUB } from './trusthub-events';
 
 /**
  * Live collection matching Move and Insurance. No consent popup and no survey popup.
  * Page views are sent by PosthogPageviews on App Router pathname changes,
  * so capture_pageview stays false and URLs are sanitized once.
- * Session recording stays on. maskTextSelector '*' masks replay text,
- * including later page changes, toasts, and portals. maskAllInputs covers
- * typed fields. Password, file, hidden, and payment-style inputs are blocked.
+ * Session recording stays on. maskTextSelector, maskTextFn, and maskInputFn
+ * run inside rrweb before snapshot compression. maskAttributeFn masks
+ * value-bearing attributes and inline widths in that same pass.
+ * Password, file, hidden, and payment-style inputs are blocked.
  */
+function maskReplayText(text: string): string {
+  return '*'.repeat(text.length);
+}
+
 export const POSTHOG_INIT_CONFIG = {
   person_profiles: 'identified_only',
   capture_pageview: false,
@@ -42,6 +47,9 @@ export const POSTHOG_INIT_CONFIG = {
       textarea: true,
     },
     maskTextSelector: '*',
+    maskTextFn: maskReplayText,
+    maskInputFn: maskReplayText,
+    maskAttributeFn: (name: string, value: string, element?: Element) => maskReplayDomAttribute(name, value, element),
     blockSelector:
       'input[type="password"], input[type="file"], input[type="hidden"], input[autocomplete="cc-number"], input[autocomplete="cc-csc"], input[autocomplete="cc-exp"], input[name*="card"], input[name*="cvv"], input[name*="cvc"]',
   },

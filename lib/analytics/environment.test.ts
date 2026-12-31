@@ -79,23 +79,43 @@ test('production key plus host enable PostHog without an activation latch', () =
   }
 });
 
-test('GPC and DNT are ignored unless the operator sets honor exactly', () => {
+test('GPC and DNT turn analytics off by default', () => {
   const saved = snapshotEnv();
+  const previousNavigator = globalThis.navigator;
+  const previousWindow = globalThis.window;
+  resetRuntimeAnalyticsEnvironmentForTests();
   try {
     delete process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS;
-    assert.equal(posthogHonorsPrivacySignals(), false);
-    assert.equal(privacySignalBlocksPosthog({ gpc: true, dnt: '1' }), false);
-    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = 'honor ';
-    assert.equal(posthogHonorsPrivacySignals(), false);
-    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = ' honor';
-    assert.equal(posthogHonorsPrivacySignals(), false);
-    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = 'honor';
+    delete process.env.NEXT_PUBLIC_POSTHOG_ACTIVATION;
+    delete process.env.NEXT_PUBLIC_VERCEL_ENV;
+    process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test';
+    process.env.NEXT_PUBLIC_POSTHOG_HOST = 'https://us.i.posthog.com';
+    process.env.VERCEL_ENV = 'production';
+    assert.equal(posthogHonorsPrivacySignals(), true);
     assert.equal(privacySignalBlocksPosthog({ gpc: true, dnt: null }), true);
     assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: '1' }), true);
     assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: 'yes' }), true);
     assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: '0' }), false);
+    assert.equal(privacySignalBlocksPosthog({ gpc: false, dnt: null }), false);
+    process.env.NEXT_PUBLIC_POSTHOG_PRIVACY_SIGNALS = 'honor ';
+    assert.equal(posthogHonorsPrivacySignals(), true);
+    assert.equal(privacySignalBlocksPosthog({ gpc: true, dnt: null }), true);
+
+    setBrowser('https://www.lendertrusthub.com/', false);
+    (globalThis.navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl = true;
+    assert.equal(shouldEnablePosthog(), false);
+    setBrowser('https://www.lendertrusthub.com/', false);
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { webdriver: false, doNotTrack: '1', cookieEnabled: true },
+    });
+    assert.equal(shouldEnablePosthog(), false);
+    setBrowser('https://www.lendertrusthub.com/', false);
+    assert.equal(shouldEnablePosthog(), true);
   } finally {
+    restoreBrowser(previousWindow, previousNavigator);
     restoreEnv(saved);
+    resetRuntimeAnalyticsEnvironmentForTests();
   }
 });
 
