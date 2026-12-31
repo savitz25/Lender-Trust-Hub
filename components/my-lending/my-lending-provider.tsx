@@ -11,10 +11,21 @@ import {
 } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { accountFlightApplies, captureAccountFlight } from '@/lib/my-lending/account-upload';
+import {
+  ACCOUNT_PLAN_RELEASE_COOKIE,
+} from '@/lib/my-lending/account-plan-release-cookie';
+import {
+  applyExternalAuthStorageEvent,
+  applyServerAccountPlanRelease,
+  clearReleasedAccountMarker,
+  handleLendingAuthIdentity,
+  releasedAccountMatchesActive,
+} from '@/lib/my-lending/account-tab';
+import { markIdentityCheckFinished, markIdentityCheckPending } from '@/lib/my-lending/plan-owner';
 import {
   getMyLendingStorageMode,
   registerMyLendingCloudPush,
-  setMyLendingStorageIdentity,
 } from '@/lib/my-lending/storage';
 import {
   pullMyLendingWorkspace,
@@ -41,8 +52,8 @@ type MyLendingContextValue = {
   closeAuth: () => void;
   requireAuth: (opts?: { context?: AuthContext; redirectPath?: string }) => boolean;
   /**
-   * Sign out session only. Never clears guest or user local workspace caches.
-   * Active storage switches back to guest device key.
+   * Sign out the session and hide the account partition.
+   * Guest research stays on this device. The account cache stays on its own key.
    */
   signOutLocal: () => Promise<void>;
 };
@@ -51,8 +62,9 @@ const MyLendingContext = createContext<MyLendingContextValue | null>(null);
 
 /**
  * Network identity shell for My Lending.
- * Session + auth UI + V1.1 storage identity / light cloud sync foundation.
- * Guest localStorage is never wiped on sign-in/out.
+ * Guest-labelled research moves into the signed-in partition.
+ * Unlabelled device research stays on the guest key and is not uploaded.
+ * Sign-out hides the account partition and does not delete guest research.
  */
 export function MyLendingProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -80,41 +92,46 @@ export function MyLendingProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) {
+      markIdentityCheckFinished();
       const finishLoading = window.setTimeout(() => setLoading(false), 0);
       return () => window.clearTimeout(finishLoading);
     }
 
     let mounted = true;
+    markIdentityCheckPending();
 
-    async function applyIdentity(nextUser: User | null) {
-      const { mode } = setMyLendingStorageIdentity(nextUser?.id ?? null);
+    function applyIdentity(nextUser: User | null) {
+      const identity = handleLendingAuthIdentity(nextUser?.id ?? null);
+      const flight = captureAccountFlight();
       if (!nextUser) {
-        if (!mounted) return;
+        if (!mounted || !accountFlightApplies(flight)) return;
         setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
         return;
       }
       if (!mounted) return;
-      setWorkspaceStorage({ mode, syncStatus: 'syncing' });
-      const result = await pullMyLendingWorkspace(nextUser.id);
-      if (!mounted) return;
-      setWorkspaceStorage({
-        mode: getMyLendingStorageMode(),
-        syncStatus:
-          result === 'error'
-            ? 'error'
-            : result === 'skipped'
-              ? 'local_only'
-              : 'synced',
-        lastPull: result,
+      setWorkspaceStorage({ mode: identity.mode, syncStatus: 'syncing' });
+      void pullMyLendingWorkspace(nextUser.id).then((result) => {
+        if (!mounted || !accountFlightApplies(flight)) return;
+        setWorkspaceStorage({
+          mode: getMyLendingStorageMode(),
+          syncStatus:
+            result === 'error'
+              ? 'error'
+              : result === 'skipped'
+                ? 'local_only'
+                : 'synced',
+          lastPull: result,
+        });
       });
     }
 
+    const flightAtLoad = captureAccountFlight();
     supabase.auth.getUser().then(({ data }) => {
-      if (!mounted) return;
+      if (!mounted || !accountFlightApplies(flightAtLoad)) return;
       const next = data.user ?? null;
       setUser(next);
       setLoading(false);
-      void applyIdentity(next);
+      applyIdentity(next);
     });
 
     const {
@@ -122,10 +139,11 @@ export function MyLendingProvider({ children }: { children: ReactNode }) {
     } = supabase.auth.onAuthStateChange((event, session) => {
       const nextUser = session?.user ?? null;
       setUser(nextUser);
+      setLoading(false);
       if (event === 'SIGNED_IN' && nextUser) {
         setAuthOpen(false);
       }
-      void applyIdentity(nextUser);
+      applyIdentity(nextUser);
     });
 
     let authErrorTimer: number | undefined;
@@ -141,6 +159,37 @@ export function MyLendingProvider({ children }: { children: ReactNode }) {
       mounted = false;
       if (authErrorTimer !== undefined) window.clearTimeout(authErrorTimer);
       subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    function hideReleasedPartition() {
+      if (!releasedAccountMatchesActive()) return;
+      clearReleasedAccountMarker();
+      handleLendingAuthIdentity(null);
+      setUser(null);
+      setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
+    }
+
+    function onStorage(event: StorageEvent) {
+      if (applyExternalAuthStorageEvent(event.key, event.newValue)) {
+        setUser(null);
+        setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
+      }
+    }
+
+    function onFocus() {
+      const released = applyServerAccountPlanRelease(document.cookie, () => {
+        document.cookie = `${ACCOUNT_PLAN_RELEASE_COOKIE}=; Path=/; Max-Age=0`;
+      });
+      if (released) hideReleasedPartition();
+    }
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
     };
   }, []);
 
@@ -165,10 +214,12 @@ export function MyLendingProvider({ children }: { children: ReactNode }) {
   );
 
   const signOutLocal = useCallback(async () => {
+    const flight = captureAccountFlight();
     const supabase = createBrowserSupabaseClient();
     await supabase?.auth.signOut();
+    if (!accountFlightApplies(flight)) return;
     setUser(null);
-    setMyLendingStorageIdentity(null);
+    handleLendingAuthIdentity(null);
     setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
   }, []);
 

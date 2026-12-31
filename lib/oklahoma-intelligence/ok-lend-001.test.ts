@@ -64,7 +64,7 @@ test("Oklahoma Ask does not turn consumer credit into a mortgage census", () => 
   assert.equal(hmda.countEvidence?.value, 136810);
   const brokers = parseLenderAsk("how many mortgage brokers in Oklahoma");
   assert.match(brokers.failReason ?? "", /NOT_ACQUIRED/);
-  assert.equal(brokers.count ?? null, null);
+  assert.equal((brokers as { count?: number }).count ?? null, null);
   const supervised = parseLenderAsk("supervised lenders in Oklahoma");
   assert.match(supervised.failReason ?? "", /781/);
   assert.match(supervised.failReason ?? "", /1,310/);

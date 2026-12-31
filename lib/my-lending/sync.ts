@@ -9,6 +9,8 @@
  */
 
 import type { MyLendingState } from '@/lib/my-lending/types';
+import { cloudTableAbsent, workspaceEligibleForCloud } from '@/lib/my-lending/account-upload';
+import { isOpaqueAccountId } from '@/lib/my-lending/device-partition';
 import {
   getMyLendingStorageUserId,
   getStateMaxUpdatedAt,
@@ -43,7 +45,7 @@ function asWorkspacePayload(raw: unknown): MyLendingState | null {
 export async function pullMyLendingWorkspace(
   userId: string
 ): Promise<SyncPullResult> {
-  if (!userId) return 'skipped';
+  if (!isOpaqueAccountId(userId)) return 'skipped';
   if (getMyLendingStorageUserId() !== userId) return 'skipped';
 
   const supabase = createBrowserSupabaseClient();
@@ -57,9 +59,9 @@ export async function pullMyLendingWorkspace(
       .maybeSingle();
 
     if (error) {
-      // Table missing or RLS — foundation only
+      if (cloudTableAbsent(error)) return 'skipped';
       if (typeof console !== 'undefined') {
-        console.info('[my-lending-sync] pull skipped:', error.message);
+        console.info('[my-lending-sync] pull skipped');
       }
       return 'error';
     }
@@ -76,14 +78,15 @@ export async function pullMyLendingWorkspace(
     }
 
     if (!isMyLendingStateEmpty(local) && (!remotePayload || localTs > remoteTs)) {
+      if (!workspaceEligibleForCloud(local.owner, userId)) return 'kept_local';
       const push = await pushMyLendingWorkspace(userId, local);
       return push === 'ok' ? 'pushed_local' : push === 'skipped' ? 'kept_local' : 'error';
     }
 
     if (isMyLendingStateEmpty(local) && !remotePayload) return 'empty';
     return 'kept_local';
-  } catch (e) {
-    if (typeof console !== 'undefined') console.warn('[my-lending-sync] pull failed', e);
+  } catch {
+    if (typeof console !== 'undefined') console.warn('[my-lending-sync] pull skipped');
     return 'error';
   }
 }
@@ -93,7 +96,7 @@ export async function pushMyLendingWorkspace(
   userId: string,
   state?: MyLendingState
 ): Promise<SyncPushResult> {
-  if (!userId) return 'skipped';
+  if (!isOpaqueAccountId(userId)) return 'skipped';
   if (getMyLendingStorageUserId() && getMyLendingStorageUserId() !== userId) {
     return 'skipped';
   }
@@ -102,6 +105,7 @@ export async function pushMyLendingWorkspace(
   if (!supabase) return 'skipped';
 
   const payload = state ?? loadState();
+  if (!workspaceEligibleForCloud(payload.owner, userId)) return 'skipped';
   const clientUpdatedAt = getStateMaxUpdatedAt(payload) || new Date().toISOString();
 
   try {
@@ -116,14 +120,15 @@ export async function pushMyLendingWorkspace(
     );
 
     if (error) {
+      if (cloudTableAbsent(error)) return 'skipped';
       if (typeof console !== 'undefined') {
-        console.info('[my-lending-sync] push skipped:', error.message);
+        console.info('[my-lending-sync] push skipped');
       }
       return 'error';
     }
     return 'ok';
-  } catch (e) {
-    if (typeof console !== 'undefined') console.warn('[my-lending-sync] push failed', e);
+  } catch {
+    if (typeof console !== 'undefined') console.warn('[my-lending-sync] push skipped');
     return 'error';
   }
 }

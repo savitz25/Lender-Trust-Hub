@@ -1,24 +1,15 @@
 import { NextResponse } from 'next/server';
-import {
-  getSupabaseServiceRoleKey,
-  getSupabaseUrl,
-  isSupabaseAdminConfigured,
-  isSupabaseConfigured,
-} from '@/lib/supabase/config';
+import { isSupabaseAdminConfigured, isSupabaseConfigured } from '@/lib/supabase/config';
 import { createAdminClient } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-/** Probe: validates service role + handoff table/RPC (same project as Move). */
+/** Probe handoff readiness. The public body is only { ok }. */
 export async function GET() {
-  const key = getSupabaseServiceRoleKey();
-  const url = getSupabaseUrl();
-  let tableOk: boolean | null = null;
-  let tableError: string | null = null;
-  let rpcOk: boolean | null = null;
-  let rpcError: string | null = null;
-  let serviceRoleValid: boolean | null = null;
+  let tableOk = false;
+  let rpcOk = false;
+  let serviceRoleValid = false;
 
   if (isSupabaseAdminConfigured()) {
     try {
@@ -35,38 +26,30 @@ export async function GET() {
         ) => Promise<{ error: { message: string } | null }>;
       };
 
-      const { error: tableErr } = await admin
+      const tableProbe = await admin
         .from('network_auth_handoffs')
         .select('id', { count: 'exact', head: true });
 
-      if (tableErr) {
-        tableOk = false;
-        tableError = tableErr.message || 'unknown table error';
-        if (/invalid api key|jwt|not authorized/i.test(tableErr.message)) {
-          serviceRoleValid = false;
-        }
-      } else {
+      if (!tableProbe.error) {
         tableOk = true;
+        serviceRoleValid = true;
+      } else if (!/invalid api key|jwt|not authorized/i.test(tableProbe.error.message || '')) {
         serviceRoleValid = true;
       }
 
-      const { error: rpcErr } = await admin.rpc('consume_network_auth_handoff', {
+      const rpcProbe = await admin.rpc('consume_network_auth_handoff', {
         p_code_hash: '0'.repeat(64),
         p_to_hub: 'lender',
       });
-      if (rpcErr) {
-        rpcOk = false;
-        rpcError = rpcErr.message || 'unknown rpc error';
-        if (/invalid api key|jwt|not authorized/i.test(rpcErr.message)) {
-          serviceRoleValid = false;
-        }
-      } else {
+      if (!rpcProbe.error) {
         rpcOk = true;
-        if (serviceRoleValid === null) serviceRoleValid = true;
+        serviceRoleValid = true;
+      } else if (/invalid api key|jwt|not authorized/i.test(rpcProbe.error.message || '')) {
+        serviceRoleValid = false;
       }
-    } catch (e) {
+    } catch {
       tableOk = false;
-      tableError = e instanceof Error ? e.message : String(e);
+      rpcOk = false;
       serviceRoleValid = false;
     }
   }
@@ -78,30 +61,5 @@ export async function GET() {
     tableOk === true &&
     rpcOk === true;
 
-  return NextResponse.json({
-    ok,
-    hub: 'lender',
-    supabaseConfigured: isSupabaseConfigured(),
-    serviceRoleConfigured: isSupabaseAdminConfigured(),
-    serviceRole: isSupabaseAdminConfigured(),
-    serviceRoleValid,
-    serviceRoleKeyLength: key?.length ?? 0,
-    supabaseHost: url ? (() => { try { return new URL(url).host; } catch { return null; } })() : null,
-    table: tableOk,
-    tableError,
-    rpc: rpcOk,
-    rpcError,
-    routes: {
-      start: '/api/auth/network-handoff/start',
-      complete: '/auth/network-handoff',
-    },
-    hint:
-      serviceRoleValid === false
-        ? 'SUPABASE_SERVICE_ROLE_KEY rejected — use service_role secret from arepfylnilkjmyduhwbz (same project as Move).'
-        : tableOk === false
-          ? 'network_auth_handoffs missing — run migration on shared Supabase project'
-          : rpcOk === false
-            ? 'consume_network_auth_handoff RPC missing'
-            : null,
-  });
+  return NextResponse.json({ ok });
 }

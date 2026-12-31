@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { parseLenderAsk } from "../ask-lender/parse.ts";
+import { parseLenderAsk } from "../ask-lender/parse";
 
 test("GA-LEND-001 does not invent a Georgia lender total", () => {
   const result = parseLenderAsk("how many lenders in Georgia");
@@ -12,8 +12,8 @@ test("GA-LEND-001 does not invent a Georgia lender total", () => {
 test("GA-LEND-001 enforcement stays on NMLS and is not name-joined", () => {
   const result = parseLenderAsk("Georgia mortgage enforcement final order");
   assert.equal(result.coverageState, "NOT_ACQUIRED");
-  assert.match(result.failReason, /NMLS Consumer Access/);
-  assert.match(result.failReason, /not attach an action by name/);
+  assert.match(result.failReason ?? "", /NMLS Consumer Access/);
+  assert.match(result.failReason ?? "", /not attach an action by name/);
 });
 
 test("GA-LEND-001 DBF complaints are not public", () => {

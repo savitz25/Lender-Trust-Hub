@@ -74,7 +74,7 @@ test("Arkansas Ask keeps classes, persons, branches, and HMDA apart", () => {
   const companies = parseLenderAsk("how many mortgage companies in Arkansas");
   assert.match(companies.failReason ?? "", /683/);
   assert.match(companies.failReason ?? "", /not added/);
-  assert.equal(companies.count ?? null, null);
+  assert.equal((companies as { count?: number }).count ?? null, null);
   const brokers = parseLenderAsk("Arkansas mortgage broker license");
   assert.match(brokers.failReason ?? "", /188/);
   assert.match(brokers.failReason ?? "", /Combination/);
