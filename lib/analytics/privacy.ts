@@ -3,6 +3,31 @@
  * Raw search text never leaves the browser as an event property or URL query.
  */
 
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isOpaqueTrustHubId(value: string): boolean {
+  return UUID.test(value.trim());
+}
+
+/** Account id only. Email and other identifiers stay off the analytics response. */
+export function analyticsDistinctId(userId: string | null | undefined): string | null {
+  if (typeof userId !== 'string' || !isOpaqueTrustHubId(userId)) return null;
+  return userId;
+}
+
+export function stateCode(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const upper = value.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(upper) ? upper : undefined;
+}
+
+export function boundedToken(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9_.:-]{1,40}$/.test(trimmed) ? trimmed : undefined;
+}
+
 export const SENSITIVE_QUERY_KEYS = [
   'q',
   'query',
@@ -197,14 +222,188 @@ export function sanitizeCapturedNetworkRequest<T extends { name?: string }>(requ
   return request;
 }
 
-/** Session replay attribute mask. Leaves class/id alone and strips search text from URLs. */
-export function maskReplayAttribute(name: string, value: string): string {
+/** Attributes whose text can reconstruct income, debts, DTI, or typed values. */
+export const REPLAY_VALUE_ATTRIBUTES = [
+  'aria-valuenow',
+  'aria-valuetext',
+  'aria-label',
+  'title',
+  'placeholder',
+  'value',
+  'alt',
+  'label',
+] as const;
+
+/** Positioning declarations that encode a slider or the DTI bar. Colors stay. */
+const REPLAY_STYLE_POSITION = /(width|min-width|max-width|height|left|right|top|bottom|flex-basis|transform)\s*:\s*[^;]*/gi;
+
+/** URL attributes recorded by rrweb. Query and hash are removed before compression. */
+const REPLAY_URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'srcset', 'xlink:href']);
+
+/**
+ * data-* values copied from search text, typed input, or URL parameters.
+ * Static flags and public catalog ids are not in this list.
+ */
+export const REPLAY_PRIVATE_DATA_ATTRIBUTES = [
+  'data-searched-name',
+  'data-journey-src',
+  'data-journey-state',
+  'data-journey-county',
+  'data-embed-src',
+  'data-entity',
+] as const;
+
+const REPLAY_PRIVATE_DATA_ATTRIBUTE_SET = new Set<string>(REPLAY_PRIVATE_DATA_ATTRIBUTES);
+const REPLAY_URL_BASE = 'https://replay-mask.invalid/base/';
+
+export function maskReplayStyleValue(value: string): string {
+  return value.replace(REPLAY_STYLE_POSITION, (part) => part.replace(/\d+(?:\.\d+)?/g, '0'));
+}
+
+function replayStars(value: string): string {
+  return '*'.repeat(Math.max(value.length, 1));
+}
+
+/** Origin + path only. Relative stays relative. Anything that does not parse is starred. */
+function maskReplayUrlValue(raw: string): string {
+  const value = raw.trim();
+  if (!value || /[\u0000-\u0020]/.test(value)) return replayStars(raw);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https?:/i.test(value)) return replayStars(raw);
+
+  if (value.startsWith('//')) {
+    try {
+      const url = new URL(`https:${value}`);
+      if (!url.host || (url.protocol !== 'http:' && url.protocol !== 'https:')) return replayStars(raw);
+      return `//${url.host}${url.pathname}`;
+    } catch {
+      return replayStars(raw);
+    }
+  }
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (!url.host || (url.protocol !== 'http:' && url.protocol !== 'https:')) return replayStars(raw);
+      return `${url.protocol}//${url.host}${url.pathname}`;
+    } catch {
+      return replayStars(raw);
+    }
+  }
+
+  const cutAt = value.search(/[?#]/);
+  const kept = cutAt === -1 ? value : value.slice(0, cutAt);
+  try {
+    const parsed = new URL(value, REPLAY_URL_BASE);
+    if (parsed.origin !== 'https://replay-mask.invalid') return replayStars(raw);
+  } catch {
+    return replayStars(raw);
+  }
+  if (kept === '') return '';
+  if (kept.includes('\\')) return replayStars(raw);
+  try {
+    const url = new URL(kept, REPLAY_URL_BASE);
+    if (url.origin !== 'https://replay-mask.invalid') return replayStars(raw);
+    if (kept.startsWith('/')) return url.pathname;
+    const basePath = '/base/';
+    if (url.pathname.startsWith(basePath)) return url.pathname.slice(basePath.length);
+    return url.pathname;
+  } catch {
+    return replayStars(raw);
+  }
+}
+
+function maskReplaySrcset(raw: string): string {
+  const pieces = raw.split(',');
+  const masked: string[] = [];
+  for (const piece of pieces) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const space = trimmed.search(/\s/);
+    const urlPart = space === -1 ? trimmed : trimmed.slice(0, space);
+    const descriptor = space === -1 ? '' : trimmed.slice(space);
+    const next = maskReplayUrlValue(urlPart);
+    if (!next || next.includes('*')) return replayStars(raw);
+    masked.push(`${next}${descriptor}`);
+  }
+  if (!masked.length) return replayStars(raw);
+  return masked.join(', ');
+}
+
+function savedLenderHref(
+  cleaned: string,
+  element?: { closest?: (selector: string) => unknown } | null,
+): string {
+  if (!cleaned || cleaned.includes('*') || !element?.closest?.('[data-saved-lender]')) return cleaned;
+  const rewrite = (pathname: string, prefix: string): string | null => {
+    if (!/^\/lenders\/[^/]+\/?$/.test(pathname)) return null;
+    return `${prefix}/lenders/[masked]`;
+  };
+  try {
+    if (/^https?:\/\//i.test(cleaned)) {
+      const url = new URL(cleaned);
+      return rewrite(url.pathname, `${url.protocol}//${url.host}`) ?? cleaned;
+    }
+    if (cleaned.startsWith('//')) {
+      const url = new URL(`https:${cleaned}`);
+      return rewrite(url.pathname, `//${url.host}`) ?? cleaned;
+    }
+  } catch {
+    return replayStars(cleaned);
+  }
+  const path = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  const next = rewrite(path, '');
+  if (!next) return cleaned;
+  return cleaned.startsWith('/') ? next : next.slice(1);
+}
+
+/**
+ * Recorder-time attribute mask. Runs from session_recording.maskAttributeFn
+ * before rrweb compresses the snapshot. aria-label is masked when it carries
+ * a value (digits, money, percent, email) or sits in a data-ph-mask region.
+ * Static control names stay so the live accessible name is not the thing we strip.
+ * URL attributes keep origin and path only, because rrweb expands #hash links
+ * to the full page URL before this function runs.
+ */
+export function maskReplayDomAttribute(
+  name: string,
+  value: string,
+  element?: { closest?: (selector: string) => unknown } | null,
+  maskedRegion = false,
+): string {
   const lower = name.toLowerCase();
-  if (lower === 'data-searched-name' || lower === 'value') return '';
-  if (lower === 'href' || lower === 'src' || lower === 'action' || lower === 'formaction') {
-    return sanitizeAnalyticsUrl(value) ?? value.split('#')[0]?.split('?')[0] ?? value;
+  if (
+    lower === 'aria-valuenow' ||
+    lower === 'aria-valuetext' ||
+    lower === 'value' ||
+    lower === 'placeholder' ||
+    lower === 'title' ||
+    lower === 'alt' ||
+    lower === 'label'
+  ) {
+    return '*'.repeat(value.length);
+  }
+  if (lower === 'aria-label') {
+    const inMask = maskedRegion || Boolean(element?.closest?.('[data-ph-mask]'));
+    if (inMask || /[@$%]|\d/.test(value)) return '*'.repeat(value.length);
+    return value;
+  }
+  if (lower === 'style') return maskReplayStyleValue(value);
+  if (REPLAY_PRIVATE_DATA_ATTRIBUTE_SET.has(lower)) return replayStars(value);
+  if (lower === 'srcset') return maskReplaySrcset(value);
+  if (REPLAY_URL_ATTRIBUTES.has(lower)) {
+    const stripped = maskReplayUrlValue(value);
+    return lower === 'href' ? savedLenderHref(stripped, element) : stripped;
   }
   return value;
+}
+
+/** Session replay attribute mask. Same rules as the recorder mask. */
+export function maskReplayAttribute(
+  name: string,
+  value: string,
+  element?: { closest?: (selector: string) => unknown } | null,
+): string {
+  return maskReplayDomAttribute(name, value, element);
 }
 
 /** Autocapture element fields that can echo user-entered text (labels, values, tooltips). */
@@ -222,7 +421,7 @@ const AUTOCAPTURE_TEXT_KEYS = [
 const ELEMENTS_CHAIN_TEXT_PATTERN =
   /(?<=[:"])(?:text|attr__aria-label|attr__title|attr__value|attr__placeholder|attr__alt|attr__data-searched-name)="(?:[^"\\]|\\.)*"/g;
 
-/** Session replay / heatmap events. Replay is disabled for this hub; before_send drops these. */
+/** Session replay / heatmap events. Snapshots stay and are masked before send. */
 export const REPLAY_EVENT_NAMES = ['$snapshot', '$snapshot_items', '$heatmap', '$$heatmap'] as const;
 
 export function isReplayEvent(event: string | undefined | null): boolean {
@@ -231,6 +430,192 @@ export function isReplayEvent(event: string | undefined | null): boolean {
 
 export function stripElementsChainText(chain: string): string {
   return chain.replace(ELEMENTS_CHAIN_TEXT_PATTERN, '');
+}
+
+/** Same selector as session_recording.maskTextSelector. Kept in sync by privacy.test.ts. */
+export const REPLAY_MASK_TEXT_SELECTOR = '*';
+
+const REPLAY_TEXT_ATTRS = new Set<string>([...REPLAY_VALUE_ATTRIBUTES, 'style', 'data-searched-name']);
+
+function replayAttributeMap(attributes: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(attributes)) {
+    for (const item of attributes) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      if (typeof record.name !== 'string') continue;
+      out[record.name.toLowerCase()] = record.value == null ? '' : String(record.value);
+    }
+    return out;
+  }
+  if (attributes && typeof attributes === 'object') {
+    for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
+      out[key.toLowerCase()] = value == null ? '' : String(value);
+    }
+  }
+  return out;
+}
+
+function elementMatchesMaskSelector(tagName: string, attributes: unknown, selector: string): boolean {
+  const tag = tagName.toLowerCase();
+  const attrs = replayAttributeMap(attributes);
+  return selector.split(',').some((part) => {
+    const sel = part.trim();
+    if (sel === '*') return true;
+    if (sel === 'input' || sel === 'textarea') return tag === sel;
+    if (sel === '[contenteditable]') return Object.prototype.hasOwnProperty.call(attrs, 'contenteditable');
+    if (sel === '[data-ph-mask]') return Object.prototype.hasOwnProperty.call(attrs, 'data-ph-mask');
+    if (sel === '.ph-no-capture') return (attrs.class ?? '').split(/\s+/).includes('ph-no-capture');
+    if (sel === '[data-private-note]') return Object.prototype.hasOwnProperty.call(attrs, 'data-private-note');
+    if (sel === 'a[href^="mailto:"]') return tag === 'a' && (attrs.href ?? '').toLowerCase().startsWith('mailto:');
+    if (sel === 'form[action*="claim"]') return tag === 'form' && (attrs.action ?? '').toLowerCase().includes('claim');
+    if (sel === 'form[action*="my-lending"]') {
+      return tag === 'form' && (attrs.action ?? '').toLowerCase().includes('my-lending');
+    }
+    return false;
+  });
+}
+
+function maskReplayString(value: string): string {
+  return '*'.repeat(value.length);
+}
+
+const SAVED_LENDER_REGION = {
+  closest(selector: string) {
+    return selector === '[data-saved-lender]' ? SAVED_LENDER_REGION : null;
+  },
+};
+
+function maskReplayAttributes(attributes: unknown, maskValues: boolean, savedLender: boolean): void {
+  if (!attributes || typeof attributes !== 'object') return;
+  const element = savedLender ? SAVED_LENDER_REGION : undefined;
+  const apply = (name: string, value: string): string | null => {
+    const lower = name.toLowerCase();
+    const url = REPLAY_URL_ATTRIBUTES.has(lower);
+    const privateData = REPLAY_PRIVATE_DATA_ATTRIBUTE_SET.has(lower);
+    if (!url && !privateData && !(maskValues && REPLAY_TEXT_ATTRS.has(lower))) return null;
+    return maskReplayDomAttribute(name, value, element, maskValues);
+  };
+  if (Array.isArray(attributes)) {
+    for (const item of attributes) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const name = typeof record.name === 'string' ? record.name : '';
+      if (typeof record.value !== 'string') continue;
+      const next = apply(name, record.value);
+      if (next != null) record.value = next;
+    }
+    return;
+  }
+  const record = attributes as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    const value = record[key];
+    if (typeof value !== 'string') continue;
+    const next = apply(key, value);
+    if (next != null) record[key] = next;
+  }
+}
+
+function isReplayElement(obj: Record<string, unknown>): boolean {
+  return typeof obj.tagName === 'string' || (obj.type === 2 && obj.attributes != null && typeof obj.attributes === 'object');
+}
+
+function selectorMasksAllText(selector: string): boolean {
+  return selector.split(',').some((part) => part.trim() === '*');
+}
+
+/**
+ * Applies maskTextSelector to an rrweb-style snapshot.
+ * '*' masks every text node, later mutation, and text attribute.
+ * A narrower selector masks that element and its descendants.
+ */
+export function maskReplaySnapshotText(
+  node: unknown,
+  selector: string = REPLAY_MASK_TEXT_SELECTOR,
+  depth = 0,
+  inherited = false,
+  savedLender = false,
+): void {
+  if (depth > 48 || node == null || typeof node !== 'object') return;
+  const maskAll = selectorMasksAllText(selector);
+  if (Array.isArray(node)) {
+    for (const item of node) maskReplaySnapshotText(item, selector, depth + 1, inherited || maskAll, savedLender);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  const attrs = replayAttributeMap(obj.attributes);
+  const inSavedLender = savedLender || Object.prototype.hasOwnProperty.call(attrs, 'data-saved-lender');
+  const masked =
+    maskAll ||
+    inherited ||
+    (isReplayElement(obj) &&
+      elementMatchesMaskSelector(
+        typeof obj.tagName === 'string' ? obj.tagName : 'div',
+        obj.attributes,
+        selector,
+      ));
+  if (masked && typeof obj.textContent === 'string') obj.textContent = maskReplayString(obj.textContent);
+  if (obj.attributes != null) maskReplayAttributes(obj.attributes, masked, inSavedLender);
+  if (
+    masked &&
+    typeof obj.value === 'string' &&
+    typeof obj.id === 'number' &&
+    obj.name == null &&
+    typeof obj.tagName !== 'string' &&
+    obj.textContent == null
+  ) {
+    obj.value = maskReplayString(obj.value);
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === 'object') maskReplaySnapshotText(value, selector, depth + 1, masked, inSavedLender);
+  }
+}
+
+/** Partial rrweb compression (cv / gzip string fields) is already packed. Do not scrub it. */
+function snapshotRecordIsCompressed(node: unknown): boolean {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.cv === 'string') return true;
+  if (typeof obj.data === 'string') return true;
+  const data = obj.data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const fields = data as Record<string, unknown>;
+    if (
+      typeof fields.texts === 'string' ||
+      typeof fields.attributes === 'string' ||
+      typeof fields.adds === 'string' ||
+      typeof fields.removes === 'string'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function maskUncompressedSnapshot(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) maskUncompressedSnapshot(item);
+    return;
+  }
+  if (snapshotRecordIsCompressed(node)) return;
+  maskReplaySnapshotText(node, REPLAY_MASK_TEXT_SELECTOR);
+  sanitizeReplaySnapshotHrefs(node);
+}
+
+function sanitizeReplaySnapshotHrefs(node: unknown, depth = 0): void {
+  if (depth > 8 || node == null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) sanitizeReplaySnapshotHrefs(item, depth + 1);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.href === 'string') {
+    const cleaned = sanitizeAnalyticsUrl(obj.href);
+    if (cleaned) obj.href = cleaned;
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === 'object') sanitizeReplaySnapshotHrefs(value, depth + 1);
+  }
 }
 
 function stripAutocaptureText(properties: Record<string, unknown>): void {
@@ -282,6 +667,9 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
       scrubEmailIdentity(nested as Record<string, unknown>);
     }
   }
+  // Compressed replay payloads are masked in the recorder, before gzip.
+  // Walking them here cannot see attributes and must not rewrite packed bytes.
+  maskUncompressedSnapshot(properties.$snapshot_data);
   stripAutocaptureText(properties);
   sanitizeAutocaptureUrls(properties);
   const path = String(properties.$pathname || properties.$current_url || '');
@@ -310,10 +698,17 @@ function nestedPropertyBag(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-/** Drops emails, search text, sign-in fields, and auth-shaped keys from one property bag. */
-function scrubIdentityProperties(bag: Record<string, unknown>): void {
+/**
+ * Drops emails, search text, sign-in fields, and auth-shaped keys from one property bag.
+ * Person bags also drop protocol ids. Event properties keep distinct_id and token.
+ */
+function scrubIdentityProperties(bag: Record<string, unknown>, personBag = false): void {
   sanitizeUrlProperties(bag);
   for (const key of Object.keys(bag)) {
+    if (personBag && (isProtocolField(key) || SDK_PROPERTY_CONTROL_FIELDS.has(key))) {
+      delete bag[key];
+      continue;
+    }
     if (isPosthogReservedKey(key)) continue;
     if (isSensitiveAnalyticsPropertyKey(key)) {
       delete bag[key];
@@ -355,16 +750,29 @@ function finishPrivacyPayload(event: {
     scrubIdentityProperties(event.properties);
     const set = nestedPropertyBag(event.properties.$set);
     const once = nestedPropertyBag(event.properties.$set_once);
-    if (set) scrubIdentityProperties(set);
-    if (once) scrubIdentityProperties(once);
+    if (set) scrubIdentityProperties(set, true);
+    if (once) scrubIdentityProperties(once, true);
     for (const key of Object.keys(event.properties)) {
       if (key === '$ip' || key.startsWith('$exception')) delete event.properties[key];
     }
     event.properties.$geoip_disable = true;
   }
-  if (event.$set) scrubIdentityProperties(event.$set);
-  if (event.$set_once) scrubIdentityProperties(event.$set_once);
+  if (event.$set) scrubIdentityProperties(event.$set, true);
+  if (event.$set_once) scrubIdentityProperties(event.$set_once, true);
 }
+
+/** Added by the sanitizer. `$geoip_disable` asks PostHog to skip location enrichment for this event. */
+export type SanitizedCaptureProperties = {
+  $geoip_disable?: boolean;
+};
+
+export type SanitizedCaptureEvent<T> = T extends null
+  ? null
+  : T extends { properties?: infer P }
+    ? Omit<T, 'properties'> & {
+        properties: NonNullable<P> & SanitizedCaptureProperties;
+      }
+    : T;
 
 /** `$exception` autocapture is never sent. Exception properties are removed from every event. */
 export function suppressExceptionCapture<
@@ -380,14 +788,77 @@ export function suppressExceptionCapture<
   return event;
 }
 
+/** Strip query and hash from a heatmap URL key. Throws when the key cannot be cleaned. */
+export function stripHeatmapUrlKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('heatmap url key is empty');
+  try {
+    const url = new URL(trimmed, URL_BASE);
+    url.search = '';
+    url.hash = '';
+    url.username = '';
+    url.password = '';
+    const absolute = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//');
+    const cleaned = absolute ? `${url.origin}${url.pathname}` : url.pathname || '/';
+    if (!cleaned || cleaned.includes('?') || cleaned.includes('#')) {
+      throw new Error('heatmap url key still contains a query or hash');
+    }
+    return cleaned;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('heatmap url')) throw error;
+    const withoutHash = trimmed.split('#')[0] || '';
+    const withoutQuery = withoutHash.split('?')[0] || '';
+    if (!withoutQuery || withoutQuery.includes('?') || withoutQuery.includes('#')) {
+      throw new Error('heatmap url key sanitize failed');
+    }
+    return withoutQuery;
+  }
+}
+
+function heatmapDataRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('heatmap data is not an object');
+    }
+    return parsed as Record<string, unknown>;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('heatmap data is not an object');
+  }
+  return value as Record<string, unknown>;
+}
+
+/** Rewrite `$heatmap_data` keys so query strings and hashes never leave the browser. */
+export function sanitizeHeatmapData(properties: Record<string, unknown>): void {
+  if (!('$heatmap_data' in properties)) return;
+  const source = heatmapDataRecord(properties.$heatmap_data);
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    const nextKey = stripHeatmapUrlKey(key);
+    if (nextKey in cleaned && Array.isArray(cleaned[nextKey]) && Array.isArray(value)) {
+      cleaned[nextKey] = [...(cleaned[nextKey] as unknown[]), ...value];
+    } else if (!(nextKey in cleaned)) {
+      cleaned[nextKey] = value;
+    }
+  }
+  properties.$heatmap_data = cleaned;
+}
+
+function isHeatmapCapture(event: { event?: string; properties?: Record<string, unknown> }): boolean {
+  if (event.event === '$heatmap' || event.event === '$$heatmap') return true;
+  return Boolean(event.properties && '$heatmap_data' in event.properties);
+}
+
 export function sanitizeCaptureResult<
   T extends {
+    event?: string;
     properties?: Record<string, unknown>;
     $set?: Record<string, unknown>;
     $set_once?: Record<string, unknown>;
   } | null,
->(event: T): T {
-  if (!event) return event;
+>(event: T): SanitizedCaptureEvent<T> | null {
+  if (!event) return event as SanitizedCaptureEvent<T>;
   try {
     if (event.properties) sanitizePageviewProperties(event.properties);
   } catch {
@@ -397,8 +868,15 @@ export function sanitizeCaptureResult<
       }
     }
   }
+  if (isHeatmapCapture(event)) {
+    try {
+      if (event.properties) sanitizeHeatmapData(event.properties);
+    } catch {
+      return null;
+    }
+  }
   finishPrivacyPayload(event);
-  return event;
+  return event as SanitizedCaptureEvent<T>;
 }
 
 function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
@@ -576,6 +1054,34 @@ function isProtocolField(key: string): boolean {
   return key === 'token' || key === 'api_key' || key === 'distinct_id' || key === '$device_id';
 }
 
+/**
+ * posthog-js writes these on each event's properties. Move's live allowlist
+ * keeps every `$` key plus token, distinct_id, timestamp, uuid, offset, and
+ * api_key. `$current_url` and other `$` URL fields stay on the sanitizer.
+ */
+const SDK_PROPERTY_CONTROL_FIELDS = new Set([
+  'distinct_id',
+  'token',
+  'api_key',
+  'timestamp',
+  'uuid',
+  'offset',
+  '$device_id',
+  '$session_id',
+  '$window_id',
+  '$insert_id',
+  '$lib',
+  '$lib_version',
+  '$time',
+  '$sent_at',
+]);
+
+function controlValueForProperties(value: unknown): unknown {
+  const next = sanitizeOutboundValue(value, 'other');
+  if (next == null || next === '') return undefined;
+  return next;
+}
+
 function isPersonBag(key: string): boolean {
   return (
     key === 'person_properties' ||
@@ -587,7 +1093,11 @@ function isPersonBag(key: string): boolean {
   );
 }
 
-/** Protocol ids stay on the request envelope. Nested search, auth, and token fields do not. */
+/**
+ * Protocol ids stay on the request envelope and inside event properties,
+ * where posthog-js puts distinct_id and token. Person bags still drop them.
+ * Emails, PRIVATE_ values, URL codes, and raw search text are still removed.
+ */
 function sanitizeOutboundValue(
   value: unknown,
   where: 'root' | 'event' | 'props' | 'person' | 'other' = 'root',
@@ -597,9 +1107,17 @@ function sanitizeOutboundValue(
     return value.map((item) => sanitizeOutboundValue(item, itemWhere));
   }
   if (value && typeof value === 'object') {
+    if (isAnalyticsEventRecord(value) && isReplayEvent(String(value.event))) {
+      return value;
+    }
     const out: Record<string, unknown> = {};
     for (const [childKey, child] of Object.entries(value as Record<string, unknown>)) {
       const envelope = where === 'root' || where === 'event';
+      if (where === 'props' && SDK_PROPERTY_CONTROL_FIELDS.has(childKey)) {
+        const next = controlValueForProperties(child);
+        if (next !== undefined) out[childKey] = next;
+        continue;
+      }
       if (isProtocolField(childKey)) {
         if (envelope) out[childKey] = child;
         continue;
@@ -623,6 +1141,28 @@ function sanitizeOutboundValue(
   return value;
 }
 
+function isAnalyticsEventRecord(value: unknown): value is { event: string } {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && typeof (value as { event?: unknown }).event === 'string';
+}
+
+function analyticsEventsInBody(parsed: unknown): Array<{ event: string }> {
+  if (isAnalyticsEventRecord(parsed)) return [parsed];
+  if (!parsed || typeof parsed !== 'object') return [];
+  const obj = parsed as Record<string, unknown>;
+  const lists = [obj.batch, obj.events, obj.data];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    const events = list.filter(isAnalyticsEventRecord);
+    if (events.length > 0) return events;
+  }
+  return [];
+}
+
+/**
+ * Replay batches are not URL text. A compressed snapshot string can contain
+ * "?" and stray "%" bytes. Rewriting or decodeURIComponent-dropping those
+ * bytes corrupts the batch. Property stripping applies only to non-snapshot events.
+ */
 export function sanitizeAnalyticsRequestBody(body: string): string | null {
   let parsed: unknown;
   try {
@@ -630,12 +1170,17 @@ export function sanitizeAnalyticsRequestBody(body: string): string | null {
   } catch {
     return null;
   }
+  const events = analyticsEventsInBody(parsed);
+  const replay = events.some((event) => isReplayEvent(event.event));
+  const plain = events.some((event) => !isReplayEvent(event.event));
+  if (replay && !plain) return body;
   let encoded: string;
   try {
     encoded = JSON.stringify(sanitizeOutboundValue(parsed));
   } catch {
     return null;
   }
+  if (replay) return encoded;
   let decoded = encoded;
   try {
     decoded = decodeURIComponent(encoded);
@@ -695,6 +1240,26 @@ function sanitizeDestinationUrl(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+function textLooksLikeReplay(text: string): boolean {
+  return text.includes('"$snapshot"') || text.includes('"$snapshot_items"') || text.includes('"$heatmap"') || text.includes('"$$heatmap"');
+}
+
+function bytesLookLikeReplay(bytes: Uint8Array): boolean {
+  try {
+    return textLooksLikeReplay(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+  } catch {
+    return false;
+  }
+}
+
+function originalEncoded(bytes: Uint8Array): { body: BodyInit; contentType: string; gzip: boolean } {
+  return {
+    body: bytesToArrayBuffer(bytes),
+    contentType: isGzipBytes(bytes) ? 'text/plain' : 'application/json',
+    gzip: isGzipBytes(bytes),
+  };
 }
 
 function emptyAnalyticsResponse(): Response {
@@ -909,11 +1474,22 @@ export function installAnalyticsTransportGuard(): void {
       if (bytes === 'unsupported') return emptyAnalyticsResponse();
       if (bytes == null) return forwardFetch(input, init, safeUrl, null);
       const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return emptyAnalyticsResponse();
+      if (!decoded) {
+        if (bytesLookLikeReplay(bytes)) return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        return emptyAnalyticsResponse();
+      }
       const next = sanitizeAnalyticsRequestBody(decoded.text);
-      if (next == null) return emptyAnalyticsResponse();
+      if (next == null) {
+        if (textLooksLikeReplay(decoded.text) || bytesLookLikeReplay(bytes)) {
+          return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        }
+        return emptyAnalyticsResponse();
+      }
       const encoded = await encodePlaintext(next, decoded.kind);
-      if (!encoded) return emptyAnalyticsResponse();
+      if (!encoded) {
+        if (textLooksLikeReplay(decoded.text)) return forwardFetch(input, init, safeUrl, originalEncoded(bytes));
+        return emptyAnalyticsResponse();
+      }
       return forwardFetch(input, init, safeUrl, encoded);
     })().catch(() => emptyAnalyticsResponse());
   };
@@ -956,9 +1532,44 @@ export function installAnalyticsTransportGuard(): void {
       finishBlockedRequest(this);
       return;
     }
+    const postBytes = async (payload: Uint8Array): Promise<void> => {
+      const decoded = await plaintextFromBytes(payload);
+      const replay = !decoded ? bytesLookLikeReplay(payload) : textLooksLikeReplay(decoded.text) || bytesLookLikeReplay(payload);
+      if (!decoded || replay && sanitizeAnalyticsRequestBody(decoded.text) == null) {
+        if (!replay) return;
+        const packed = originalEncoded(payload);
+        await originalFetch(safeUrl, {
+          method: 'POST',
+          body: packed.body,
+          headers: {
+            'content-type': packed.contentType,
+            ...(packed.gzip ? { 'content-encoding': 'gzip' } : {}),
+          },
+          keepalive: true,
+        });
+        return;
+      }
+      const next = sanitizeAnalyticsRequestBody(decoded.text);
+      if (next == null) return;
+      const encoded = await encodePlaintext(next, decoded.kind);
+      if (!encoded) return;
+      await originalFetch(safeUrl, {
+        method: 'POST',
+        body: encoded.body,
+        headers: {
+          'content-type': encoded.contentType,
+          ...(encoded.gzip ? { 'content-encoding': 'gzip' } : {}),
+        },
+        keepalive: true,
+      });
+    };
     if (typeof body === 'string') {
       const next = sanitizeAnalyticsRequestBody(body);
       if (next == null) {
+        if (textLooksLikeReplay(body)) {
+          originalSend.call(this, body);
+          return;
+        }
         finishBlockedRequest(this);
         return;
       }
@@ -974,28 +1585,34 @@ export function installAnalyticsTransportGuard(): void {
             ? bytesFromParts(blobParts.get(body) || [], blobParts)
             : null;
     finishBlockedRequest(this);
-    if (!bytes) return;
-    void (async () => {
-      const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return;
-      const next = sanitizeAnalyticsRequestBody(decoded.text);
-      if (next == null) return;
-      const encoded = await encodePlaintext(next, decoded.kind);
-      if (!encoded) return;
-      await originalFetch(safeUrl, {
-        method: 'POST',
-        body: encoded.body,
-        headers: { 'content-type': encoded.contentType },
-        keepalive: true,
-      });
-    })();
+    if (bytes) {
+      void postBytes(bytes);
+      return;
+    }
+    if (body instanceof Blob) {
+      void body.arrayBuffer().then((buf) => postBytes(new Uint8Array(buf)));
+    }
   } as typeof xhrProto.send;
 
   if (typeof navigator.sendBeacon === 'function') {
     const originalBeacon = navigator.sendBeacon.bind(navigator);
     const deliver = async (safeUrl: string, bytes: Uint8Array): Promise<void> => {
       const decoded = await plaintextFromBytes(bytes);
-      if (!decoded) return;
+      const replay = decoded ? textLooksLikeReplay(decoded.text) : bytesLookLikeReplay(bytes);
+      if (!decoded || !sanitizeAnalyticsRequestBody(decoded.text)) {
+        if (!replay) return;
+        const packed = originalEncoded(bytes);
+        await originalFetch(safeUrl, {
+          method: 'POST',
+          body: packed.body,
+          headers: {
+            'content-type': packed.contentType,
+            ...(packed.gzip ? { 'content-encoding': 'gzip' } : {}),
+          },
+          keepalive: true,
+        });
+        return;
+      }
       const next = sanitizeAnalyticsRequestBody(decoded.text);
       if (next == null) return;
       const encoded = await encodePlaintext(next, decoded.kind);

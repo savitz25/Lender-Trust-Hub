@@ -187,7 +187,7 @@ export function CoverageReport() {
   return (
     <div className="space-y-8 print:space-y-4">
       <header className="print:break-inside-avoid">
-        <h1 className="text-2xl font-semibold tracking-tight text-[#0A2540] sm:text-3xl">
+        <h1 className="text-2xl font-semibold tracking-tight text-[#0A2540] sm:text-3xl" data-ph-mask>
           {plan?.label
             ? `Financing research: ${plan.label}`
             : 'Your financing research summary'}
@@ -237,7 +237,7 @@ export function CoverageReport() {
       </header>
 
       {plan ? (
-        <section className="rounded-xl border border-zinc-200 bg-white p-5">
+        <section className="rounded-xl border border-zinc-200 bg-white p-5" data-ph-mask>
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">Plan</h2>
           <p className="mt-1 text-lg font-semibold text-[#0A2540]">{plan.label}</p>
           <p className="mt-2 text-sm text-zinc-600">
@@ -271,7 +271,7 @@ export function CoverageReport() {
             </Link>
           </p>
         ) : (
-          <ul className="mt-3 space-y-3">
+          <ul className="mt-3 space-y-3" data-ph-mask data-saved-lender="">
             {shortlist.map((l) => (
               <li
                 key={l.id}
@@ -322,11 +322,11 @@ export function CoverageReport() {
       </section>
 
       {snapshots.length > 0 ? (
-        <section className="rounded-xl border border-zinc-200 bg-white p-5">
+        <section className="rounded-xl border border-zinc-200 bg-white p-5" data-ph-mask>
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
             Calculator snapshots
           </h2>
-          <ul className="mt-3 space-y-3">
+          <ul className="mt-3 space-y-3" data-ph-mask>
             {snapshots.map((s) => (
               <li key={s.id} className="rounded-lg border border-zinc-100 px-3 py-3">
                 <p className="font-semibold text-[#0A2540]">{s.title}</p>

@@ -121,7 +121,7 @@ export default function RootLayout({
       >
         {/* network-standard: {ASK_NETWORK_STANDARD_VERSION} */}
         <ThemeProvider>
-          <PosthogRoot />
+          <PosthogRoot environment={process.env.VERCEL_ENV} />
           <MyLendingShell>
             <HubLastLocationBridge hubId="lender" />
             <GtagProvider />

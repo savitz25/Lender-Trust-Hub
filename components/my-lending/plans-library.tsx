@@ -122,6 +122,7 @@ export function PlansLibrary() {
           return (
             <li key={plan.id}>
               <div
+                data-ph-mask
                 className={cn(
                   'rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm transition-colors',
                   isActive && 'border-emerald-300 ring-1 ring-emerald-100'

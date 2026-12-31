@@ -14,6 +14,7 @@ export function ResultHero({
 }) {
   return (
     <div
+      data-ph-mask
       className={cn(
         'rounded-xl bg-gradient-to-br from-[#059669] to-[#047857] p-6 text-center text-white shadow-sm',
         className
@@ -40,7 +41,7 @@ export function MetricCard({
   highlight?: 'teal' | 'rose';
 }) {
   return (
-    <div className="rounded-xl border border-zinc-100 bg-zinc-50 p-3">
+    <div className="rounded-xl border border-zinc-100 bg-zinc-50 p-3" data-ph-mask>
       <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
         {label}
       </span>

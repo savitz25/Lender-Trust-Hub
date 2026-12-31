@@ -404,7 +404,7 @@ export function GuestLendingHq() {
         className="scroll-mt-24 rounded-2xl border border-teal-100 bg-white p-5 shadow-sm sm:p-6"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+          <div data-ph-mask>
             <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-700">
               Active plan
             </p>
@@ -421,6 +421,7 @@ export function GuestLendingHq() {
           <div className="flex flex-wrap items-center gap-2">
             {openPlans.length > 1 ? (
               <select
+                data-ph-mask
                 className="h-9 max-w-[14rem] rounded-md border border-zinc-200 bg-white px-2 text-sm font-medium text-zinc-800"
                 value={plan?.id ?? ''}
                 onChange={(e) => {
@@ -446,7 +447,7 @@ export function GuestLendingHq() {
           </div>
         </div>
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <div className="mt-4 grid gap-4 sm:grid-cols-2" data-ph-mask>
           <div className="sm:col-span-2">
             <label htmlFor="plan-label" className="text-sm font-medium text-zinc-800">
               Plan label <span className="text-rose-600">*</span>
@@ -515,7 +516,7 @@ export function GuestLendingHq() {
           </ul>
         </div>
 
-        <div className="mt-4 rounded-xl border border-amber-100 bg-amber-50/30 p-3">
+        <div className="mt-4 rounded-xl border border-amber-100 bg-amber-50/30 p-3" data-ph-mask>
           <label htmlFor="plan-notes" className="flex items-center gap-1.5 text-sm font-medium text-zinc-800">
             <StickyNote className="h-3.5 w-3.5 text-amber-800" aria-hidden />
             Plan notes (optional, private)
@@ -690,7 +691,7 @@ export function GuestLendingHq() {
                 </button>
               </p>
             ) : (
-              <ul className="mt-3 space-y-3">
+              <ul className="mt-3 space-y-3" data-ph-mask>
                 {displayedLoanEstimates.map((item) => (
                   <li
                     key={item.id}
@@ -809,7 +810,7 @@ export function GuestLendingHq() {
                 </button>
               </p>
             ) : (
-              <ul className="mt-3 space-y-3">
+              <ul className="mt-3 space-y-3" data-ph-mask>
                 {displayedComparisons.map((item) => (
                   <li
                     key={item.id}
@@ -885,7 +886,7 @@ export function GuestLendingHq() {
           <p className="mt-1 text-sm text-zinc-600">
             Educational estimates only — not a Loan Estimate or offer.
           </p>
-          <ul className="mt-4 space-y-2">
+          <ul className="mt-4 space-y-2" data-ph-mask>
             {snapshots.slice(0, 5).map((s) => (
               <li
                 key={s.id}
@@ -1415,7 +1416,7 @@ function LenderList({
 }) {
   void planId;
   return (
-    <ul className="space-y-3">
+    <ul className="space-y-3" data-ph-mask data-saved-lender="">
       {items.map((l) => (
         <li
           key={l.id}
@@ -1453,7 +1454,7 @@ function LenderList({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="sr-only" htmlFor={`status-${l.id}`}>
+              <label className="sr-only" htmlFor={`status-${l.id}`} data-ph-mask>
                 Status for {l.lenderName}
               </label>
               <select

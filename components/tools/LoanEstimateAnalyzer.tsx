@@ -407,7 +407,7 @@ export function LoanEstimateAnalyzer({
       </section>
 
       {/* Results */}
-      <section aria-labelledby="le-results-heading" className="space-y-4">
+      <section aria-labelledby="le-results-heading" className="space-y-4" data-ph-mask>
         <div className="rounded-2xl border border-[#0A2540]/15 bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 p-5 shadow-sm md:p-6">
           <p className="text-xs font-semibold uppercase tracking-wider text-emerald-800">
             Educational research · Not financial advice
