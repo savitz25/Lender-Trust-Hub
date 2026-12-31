@@ -1,7 +1,7 @@
 -- =============================================================================
 -- lender-ask-linking-gate3-NOT-APPLIED.sql
 -- Pre-Linking Gate 3: tombstone-preserving deletion for linked Lender accounts.
--- STATUS: NOT APPLIED. Do not execute against production or any shared database.
+-- STATUS: NOT APPLIED. Lender draft adapted 2026-12-31 from the Insurance Gate 3 draft. Do not execute against production or any shared database.
 -- Requires the identity draft lender-ask-linking-identity-NOT-APPLIED.sql to be
 -- applied first, by an explicit Founder GO. This file does not apply it.
 -- =============================================================================

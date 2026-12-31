@@ -1,7 +1,7 @@
 -- =============================================================================
 -- lender-ask-linking-verify-NOT-APPLIED.sql
 -- Read-only verification for Lender Ask linking identity + Gate 3 drafts.
--- STATUS: NOT APPLIED. Do not execute against production or any hosted database.
+-- STATUS: NOT APPLIED (read-only SELECTs only). Do not execute against production or any hosted database.
 -- Does not write. Does not apply the identity or Gate 3 drafts.
 -- =============================================================================
 
@@ -31,7 +31,8 @@ JOIN pg_class cls ON cls.oid = pol.polrelid
 JOIN pg_namespace nsp ON nsp.oid = cls.relnamespace
 WHERE nsp.nspname = 'public'
   AND cls.relname IN (
-    'my_lending_workspaces'
+    'my_lending_workspaces',
+    'network_auth_handoffs'
   )
 ORDER BY cls.relname, pol.polname;
 
@@ -47,7 +48,8 @@ WHERE table_schema = 'public'
     'mth_provision_leases',
     'consumer_identity_tombstones',
     'consumer_identity_tombstone_assertions',
-    'my_lending_workspaces'
+    'my_lending_workspaces',
+    'network_auth_handoffs'
   )
   AND grantee IN ('anon', 'authenticated', 'PUBLIC')
 ORDER BY table_name, grantee, privilege_type;

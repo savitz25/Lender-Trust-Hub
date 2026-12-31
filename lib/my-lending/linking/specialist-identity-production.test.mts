@@ -154,6 +154,7 @@ test("synthetic mode off fails closed when the linking flag or verification key 
     NOW,
   );
   assert.equal(invalidKey.status, 503);
+  assert.equal(invalidKey.body.reason, "linking_unconfigured");
   assert.equal(store.seen.length, 0);
   assert.equal(store.provisionCalls, 0);
 });
@@ -353,6 +354,18 @@ test("a missing verify key returns 503 linking_unconfigured", async () => {
   const denied = await redeemProductionSpecialistAssertion(
     signed(keys.publicSpki, keys.privatePkcs8, { jti: "jti-missing-key" }),
     { LENDER_SPECIALIST_HANDOFF_ENABLED: "true" },
+    ports(),
+    NOW,
+  );
+  assert.equal(denied.status, 503);
+  assert.equal(denied.body.reason, "linking_unconfigured");
+});
+
+test("an invalid verify key returns 503 linking_unconfigured", async () => {
+  const keys = pair();
+  const denied = await redeemProductionSpecialistAssertion(
+    signed(keys.publicSpki, keys.privatePkcs8, { jti: "jti-invalid-key" }),
+    { LENDER_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: "not-a-key" },
     ports(),
     NOW,
   );

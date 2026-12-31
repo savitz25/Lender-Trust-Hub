@@ -1,7 +1,7 @@
 -- =============================================================================
 -- lender-ask-linking-identity-NOT-APPLIED.sql
 -- Lender Ask linking identity & RLS (port of Move unified-move-007 v2).
--- STATUS: NOT APPLIED — Requires explicit Founder GO before branch or prod execution.
+-- STATUS: NOT APPLIED (Lender draft adapted 2026-12-31 from the Insurance identity draft) — Requires explicit Founder GO before branch or prod execution.
 -- Do not execute against production or any hosted database.
 -- R-AUTH=HOLD | PRODUCTION_ACTIVITY=NONE
 -- =============================================================================
@@ -12,16 +12,18 @@
 -- Invariants:
 --   * consumer_identity_links(lender_user_id) -> auth.users(id) ON DELETE RESTRICT.
 --   * FORCE ROW LEVEL SECURITY + REVOKE ALL FROM PUBLIC, anon, authenticated on
---     identity tables and public.network_auth_handoffs if present. Lender
---     prod/QA currently have no network_auth_handoffs table; skip with NOTICE.
+--     identity tables and public.network_auth_handoffs if present. Lender prod
+--     hidcrbexurginnuqgipx HAS public.network_auth_handoffs (RLS on, not forced;
+--     anon and authenticated hold full table grants), so this block applies.
 --   * Marker-free native Lender sessions stay allowed without a link row
 --     (mth_internal.mth_session_is_active returns true when app_metadata has no
 --     mth_federated / session_generation / mth_provision_ask_sub markers).
---   * Existing grants on public.my_lending_workspaces are kept. This draft does
---     not GRANT new privileges on that table. If the table is absent, the
---     policy replacement is a no-op.
---   * Provisioning does not assume any auth.users trigger. createUser stamps
---     mth_provision_ask_sub; link RPCs look up that stamp.
+--   * Lender has no saved_* tables. Signed-in state lives in
+--     public.my_lending_workspaces, which exists on Lender prod (created
+--     2026-12-31 with RLS + FORCE RLS and one owner-only policy); section 5
+--     replaces that policy with the owner-active policy (to_regclass guarded).
+--   * Lender prod has no trigger on auth.users (read-only check 2026-12-31),
+--     so provisioning createUser creates no profile row.
 --   * Must be applied before the Gate 3 draft and before the linking PR merges.
 -- =============================================================================
 
@@ -313,36 +315,29 @@ GRANT EXECUTE ON FUNCTION mth_internal.mth_session_is_active() TO authenticated;
 
 
 -- -----------------------------------------------------------------------------
--- 5. Replace owner policies on the Lender workspace table (keep existing grants)
+-- 5. Lender saved-state policy (owner + active linked session)
+--    Lender keeps signed-in My Lending state in public.my_lending_workspaces
+--    (migration 20260809120000). That table EXISTS on Lender production
+--    hidcrbexurginnuqgipx (created 2026-12-31, RLS + FORCE RLS, owner-only policy
+--    "Users manage own my_lending workspace", 0 rows), and Lender has no saved_*
+--    tables. This block is to_regclass guarded and never creates the table. The
+--    ROLLBACK restores the original owner-only policy.
+--    Marker-free native Lender sessions stay allowed (helper returns true).
 -- -----------------------------------------------------------------------------
-DO $my_lending_workspace_policies$
-DECLARE
-  r record;
+DO $lender_workspace_policy$
 BEGIN
-  IF to_regclass('public.my_lending_workspaces') IS NULL THEN
-    RAISE NOTICE 'public.my_lending_workspaces absent; skip owner policy replacement';
-    RETURN;
+  IF to_regclass('public.my_lending_workspaces') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Users manage own my_lending workspace" ON public.my_lending_workspaces';
+    EXECUTE 'DROP POLICY IF EXISTS my_lending_workspaces_owner_active ON public.my_lending_workspaces';
+    EXECUTE 'CREATE POLICY my_lending_workspaces_owner_active ON public.my_lending_workspaces '
+         || 'FOR ALL TO authenticated '
+         || 'USING ((SELECT auth.uid()) = user_id AND (SELECT mth_internal.mth_session_is_active())) '
+         || 'WITH CHECK ((SELECT auth.uid()) = user_id AND (SELECT mth_internal.mth_session_is_active()))';
+  ELSE
+    RAISE NOTICE 'public.my_lending_workspaces absent; skip owner-active policy';
   END IF;
-
-  FOR r IN
-    SELECT pol.polname
-    FROM pg_policy pol
-    JOIN pg_class cls ON cls.oid = pol.polrelid
-    JOIN pg_namespace nsp ON nsp.oid = cls.relnamespace
-    WHERE nsp.nspname = 'public'
-      AND cls.relname = 'my_lending_workspaces'
-  LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I ON public.my_lending_workspaces', r.polname);
-  END LOOP;
-
-  EXECUTE $policy$
-    CREATE POLICY my_lending_workspaces_owner_active ON public.my_lending_workspaces
-      FOR ALL TO authenticated
-      USING ((SELECT auth.uid()) = user_id AND (SELECT mth_internal.mth_session_is_active()))
-      WITH CHECK ((SELECT auth.uid()) = user_id AND (SELECT mth_internal.mth_session_is_active()))
-  $policy$;
 END
-$my_lending_workspace_policies$;
+$lender_workspace_policy$;
 
 DROP FUNCTION IF EXISTS public.mth_session_is_active();
 

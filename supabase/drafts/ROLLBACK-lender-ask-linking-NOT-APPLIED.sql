@@ -64,6 +64,16 @@ BEGIN
 END
 $rollback_network_auth_handoffs$;
 
+DO $rollback_my_lending_workspaces_policy$
+BEGIN
+  IF to_regclass('public.my_lending_workspaces') IS NOT NULL THEN
+    EXECUTE 'DROP POLICY IF EXISTS my_lending_workspaces_owner_active ON public.my_lending_workspaces';
+    EXECUTE 'DROP POLICY IF EXISTS "Users manage own my_lending workspace" ON public.my_lending_workspaces';
+    EXECUTE 'CREATE POLICY "Users manage own my_lending workspace" ON public.my_lending_workspaces FOR ALL TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id)';
+  END IF;
+END
+$rollback_my_lending_workspaces_policy$;
+
 -- DROP TABLE IF EXISTS public.consumer_identity_tombstone_assertions;
 -- DROP TABLE IF EXISTS public.consumed_assertions;
 -- DROP TABLE IF EXISTS public.consumer_identity_tombstones;
