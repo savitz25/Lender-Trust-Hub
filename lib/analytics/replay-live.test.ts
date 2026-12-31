@@ -756,8 +756,29 @@ test(
       const journeyRows: Array<{ name: string; sent: number; received: number; markers: string[] }> = [];
       let journeySent = 0;
       let journeyPosts = 0;
+      const snapshotBatchCount = () => fake.posts.filter((post) => payloadHasSnapshot(post.text)).length;
+      const waitForReplayBatches = async (minimum: number, timeoutMs: number) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline && snapshotBatchCount() < minimum) {
+          try {
+            await evaluate(
+              cdp!,
+              `(() => {
+                const target = document.querySelector('button, a, [role=slider], input') || document.body;
+                target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 24, clientY: 24 }));
+                target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 24, clientY: 24 }));
+                return true;
+              })()`,
+            );
+          } catch {
+            /* The page may be navigating. The next poll retries. */
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        return snapshotBatchCount();
+      };
       const noteJourney = async (name: string, markers: string[]) => {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await new Promise((resolve) => setTimeout(resolve, 2500));
         const sentNow = Number(await evaluate(cdp!, 'window.__replaySent || 0')) || 0;
         const slice = fake.posts.slice(journeyPosts);
         const hay = slice.map((post) => decompressedReplayText(post.text)).join('\n');
@@ -888,18 +909,20 @@ test(
       );
       await noteJourney('loan-estimate', [LOAN_AMOUNT, LOAN_RATE, LOAN_ORIGINATION]);
 
-      const deadline = Date.now() + 20_000;
+      await waitForReplayBatches(3, 45_000);
+      const deadline = Date.now() + 8_000;
       let stable = 0;
       let lastSent = -1;
       let sent = 0;
       while (Date.now() < deadline && stable < 4) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         sent = Number(await evaluate(cdp, 'window.__replaySent || 0')) || 0;
-        const receivedNow = fake.posts.filter((post) => payloadHasSnapshot(post.text)).length;
-        if (sent === receivedNow && sent === lastSent) stable += 1;
+        const receivedNow = snapshotBatchCount();
+        if (sent === receivedNow && sent === lastSent && receivedNow >= 3) stable += 1;
         else stable = 0;
         lastSent = sent;
       }
+      sent = Number(await evaluate(cdp, 'window.__replaySent || 0')) || 0;
       const diag = await evaluate(
         cdp,
         `JSON.stringify({
