@@ -19,7 +19,8 @@ import { TRUSTHUB_HUB } from './trusthub-events';
  * so capture_pageview stays false and URLs are sanitized once.
  * Session recording stays on. maskTextSelector, maskTextFn, and maskInputFn
  * run inside rrweb before snapshot compression. maskAttributeFn masks
- * value-bearing attributes and inline widths in that same pass.
+ * value-bearing attributes, private data attributes, and inline widths in
+ * that same pass, and keeps only the origin and path of URL attributes.
  * Password, file, hidden, and payment-style inputs are blocked.
  */
 function maskReplayText(text: string): string {

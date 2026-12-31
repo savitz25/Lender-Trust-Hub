@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import {
   analyticsDistinctId,
   isReplayEvent,
+  maskReplayDomAttribute,
   REPLAY_MASK_TEXT_SELECTOR,
+  REPLAY_PRIVATE_DATA_ATTRIBUTES,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsRequestBody,
   sanitizeAnalyticsUrl,
@@ -145,6 +147,118 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.match(source, /sanitizeCaptureResult/);
   assert.match(source, /isPosthogExcludedPath/);
   assert.match(source, /input\[type="password"\]/);
+  assert.equal('capture_heatmaps' in POSTHOG_INIT_CONFIG, false);
+  assert.equal('enable_heatmaps' in POSTHOG_INIT_CONFIG, false);
+  assert.doesNotMatch(source, /capture_heatmaps\s*:\s*true/);
+  assert.doesNotMatch(source, /enable_heatmaps\s*:\s*true/);
+});
+
+test('recorder strips url queries and private data attributes before compression', () => {
+  const mask = POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn;
+  const marker = 'zebraquokkaplum';
+  assert.equal(
+    mask('href', `https://www.lendertrusthub.com/ask?q=${marker}#results`),
+    'https://www.lendertrusthub.com/ask',
+  );
+  assert.equal(mask('href', `/ask?q=${marker}`), '/ask');
+  assert.equal(mask('href', `//cdn.example/app.js?v=1#x`), '//cdn.example/app.js');
+  assert.equal(mask('href', '#states'), '');
+  assert.equal(mask('src', 'https://cdn.example/a.png?token=abc'), 'https://cdn.example/a.png');
+  assert.equal(mask('action', `/ask?q=${marker}`), '/ask');
+  assert.equal(mask('formaction', 'https://www.lendertrusthub.com/ask?email=a@b.test'), 'https://www.lendertrusthub.com/ask');
+  assert.equal(mask('xlink:href', `/icons.svg?q=${marker}#a`), '/icons.svg');
+  assert.equal(
+    mask('srcset', `/a.png?q=${marker} 1x, https://cdn.example/b.png?v=2 2x`),
+    '/a.png 1x, https://cdn.example/b.png 2x',
+  );
+  assert.equal(mask('href', 'mailto:person@example.test').includes('example.test'), false);
+  assert.match(mask('href', 'javascript:alert(1)'), /^\*+$/);
+  assert.match(mask('href', 'http://['), /^\*+$/);
+  assert.equal(mask('href', 'https://user:pass@www.lendertrusthub.com/ask?q=secret'), 'https://www.lendertrusthub.com/ask');
+  for (const name of REPLAY_PRIVATE_DATA_ATTRIBUTES) {
+    const masked = maskReplayDomAttribute(name, marker);
+    assert.equal(masked.includes(marker), false, name);
+    assert.match(masked, /^\*+$/);
+  }
+  const saved = {
+    closest(selector: string) {
+      return selector === '[data-saved-lender]' ? saved : null;
+    },
+  };
+  assert.equal(
+    maskReplayDomAttribute('href', 'https://www.lendertrusthub.com/lenders/quokkalender?from=/my-lending', saved),
+    'https://www.lendertrusthub.com/lenders/[masked]',
+  );
+  assert.equal(maskReplayDomAttribute('href', '/lenders/quokkalender', saved), '/lenders/[masked]');
+  assert.equal(
+    mask('href', `https://www.lendertrusthub.com/lenders/quokkalender?q=${marker}`),
+    'https://www.lendertrusthub.com/lenders/quokkalender',
+  );
+  assert.equal(maskReplayDomAttribute('href', '/local-lenders/florida', saved), '/local-lenders/florida');
+});
+
+test('heatmaps stay off and a queried current url is stripped before send', () => {
+  const source = readFileSync(path.join(HERE, 'posthog-browser.ts'), 'utf8');
+  assert.doesNotMatch(source, /capture_heatmaps\s*:\s*true/);
+  assert.doesNotMatch(source, /enable_heatmaps\s*:\s*true/);
+  const marker = 'zebraquokkaplum';
+  const autocapture = sanitizeCaptureResult({
+    event: '$autocapture',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: `https://www.lendertrusthub.com/ask?q=${marker}&state=FL`,
+    },
+  });
+  const current = String(autocapture?.properties?.$current_url || '');
+  assert.equal(current.includes(marker), false);
+  assert.equal(current.includes('q='), false);
+  assert.match(current, /\/ask/);
+  const heatmap = sanitizeCaptureResult({
+    event: '$heatmap',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: `https://www.lendertrusthub.com/?code=${marker}&email=${marker}@example.test#states`,
+    },
+  });
+  const body = JSON.stringify(heatmap);
+  assert.equal(body.includes(marker), false);
+  assert.equal(body.includes('code='), false);
+  assert.equal(body.includes('email='), false);
+});
+
+test('uncompressed snapshots strip saved lender hrefs and searched names', () => {
+  const marker = 'zebraquokkaplum';
+  const event = sanitizeCaptureResult({
+    event: '$snapshot',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $snapshot_data: {
+        type: 2,
+        data: {
+          node: {
+            type: 2,
+            tagName: 'ul',
+            attributes: { 'data-saved-lender': '' },
+            childNodes: [
+              {
+                type: 2,
+                tagName: 'a',
+                attributes: {
+                  href: `https://www.lendertrusthub.com/lenders/quokkalender?q=${marker}`,
+                  'data-searched-name': marker,
+                },
+                childNodes: [{ type: 3, textContent: marker }],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const body = JSON.stringify(event);
+  assert.equal(body.includes(marker), false);
+  assert.equal(body.includes('quokkalender'), false);
+  assert.match(body, /\/lenders\/\[masked\]/);
 });
 
 test('replay events are kept and masked', () => {

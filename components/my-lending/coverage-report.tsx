@@ -271,7 +271,7 @@ export function CoverageReport() {
             </Link>
           </p>
         ) : (
-          <ul className="mt-3 space-y-3" data-ph-mask>
+          <ul className="mt-3 space-y-3" data-ph-mask data-saved-lender="">
             {shortlist.map((l) => (
               <li
                 key={l.id}

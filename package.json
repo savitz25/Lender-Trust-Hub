@@ -6,6 +6,7 @@
   "scripts": {
     "test:my-lending": "tsx --test lib/my-lending/*.test.ts",
     "test:analytics-privacy": "tsx --test lib/analytics/privacy.test.ts lib/analytics/environment.test.ts",
+    "test:analytics-replay": "tsx --test lib/analytics/replay-live.test.ts",
     "test:lender-compare-star-001": "tsx --test scripts/test-lender-compare-star-001.mts",
     "test:sd-lend-001": "node --test scripts/test-south-dakota-lender.test.mjs",
     "dev": "next dev --turbopack",

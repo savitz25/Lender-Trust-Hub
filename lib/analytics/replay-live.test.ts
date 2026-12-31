@@ -22,19 +22,24 @@ const HOSTNAME = 'lender-proof.example';
 const CHROME_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const DISK_FLOOR = 15 * 1024 * 1024 * 1024;
-const SENTINELS = [
-  'ZTPLAN9k3',
-  'ZTNOTE9k3',
-  'zt9k3@replay.test',
-  'ZTSEARCH9k3',
-  'ZTLENDER9k3',
-  '184237',
-];
+const SEARCH_A = 'zebraquokkaplum';
+const SEARCH_B = 'plumquokkazebra';
+const AUTH_CODE = 'codequokkazebra';
+const AUTH_EMAIL = 'mailquokkazebra@example.test';
+const PLAN_LABEL = 'planzebraquokka';
+const PLAN_NOTE = 'notezebraquokka';
+const LENDER_NAME = 'lenderzebraquokka';
+const LENDER_SLUG = 'quokkalender';
+const MARKERS = [SEARCH_A, SEARCH_B, AUTH_CODE, AUTH_EMAIL, PLAN_LABEL, PLAN_NOTE, LENDER_NAME, LENDER_SLUG];
+const LOAN_AMOUNT = '184237';
+const LOAN_RATE = '6.41';
+const LOAN_ORIGINATION = '4321';
 
 type Captured = { url: string; text: string; replay: boolean; valid: boolean };
 
 function diskFree(): number {
-  const stats = statfsSync('C:\\');
+  const root = process.platform === 'win32' ? 'C:\\' : '/';
+  const stats = statfsSync(root);
   return Number(stats.bavail) * Number(stats.bsize);
 }
 
@@ -59,14 +64,37 @@ function clientBundleContains(needle: string): boolean {
 }
 
 function chromePath(): string {
+  const fromEnv = process.env.CHROME_PATH;
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
   const candidates = [
     path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
   ];
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (!found) throw new Error('Chrome was not found');
-  return found;
+  const found = candidates.find((candidate) => candidate && existsSync(candidate));
+  if (found) return found;
+  const cacheRoots = [
+    path.join(process.env.HOME || '', '.cache', 'ms-playwright'),
+    path.join(process.env.LOCALAPPDATA || '', 'ms-playwright'),
+  ];
+  for (const root of cacheRoots) {
+    if (!root || !existsSync(root)) continue;
+    const stack = [root];
+    while (stack.length) {
+      const dir = stack.pop();
+      if (!dir) continue;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else if (entry.name === 'chrome' || entry.name === 'chrome.exe') return full;
+      }
+    }
+  }
+  throw new Error('Chrome was not found');
 }
 
 function inflateLatin1(text: string): string | null {
@@ -90,11 +118,20 @@ function privateValuePattern(value: string): RegExp | null {
   );
 }
 
-function privateValueAppears(haystack: string, value: string): boolean {
-  const pattern = privateValuePattern(value);
-  if (!pattern) return haystack.includes(value);
-  pattern.lastIndex = 0;
-  return pattern.test(haystack);
+function exactRecordedValue(haystack: string, value: string): boolean {
+  if (!value) return false;
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return haystack.includes(value);
+  const escaped = value.replace(/\./g, '\\.');
+  const attribute = new RegExp(
+    `["']?(?:aria-valuenow|aria-valuetext|value|placeholder|title|alt|label|data-searched-name|data-journey-src|data-journey-state|data-journey-county|data-embed-src|data-entity)["']?\\s*[:=]\\s*["']${escaped}["']`,
+    'i',
+  );
+  const textNode = new RegExp(`(?:>|"textContent"\\s*:\\s*")\\s*${escaped}\\s*(?:<|")`);
+  const style = new RegExp(
+    `(?:^|[;{\\s"'])(?:width|min-width|max-width|height|left|right|top|bottom|flex-basis|transform)\\s*:\\s*[^;"]{0,40}?(?<![\\d.])${escaped}(?![\\d.])`,
+    'i',
+  );
+  return attribute.test(haystack) || textNode.test(haystack) || style.test(haystack);
 }
 
 function privateValueContexts(haystack: string, value: string): string[] {
@@ -569,18 +606,73 @@ test(
           try { Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false }); } catch (e) {}
           try { Object.defineProperty(navigator, 'doNotTrack', { configurable: true, get: () => null }); } catch (e) {}
           try { Object.defineProperty(navigator, 'globalPrivacyControl', { configurable: true, get: () => false }); } catch (e) {}
-          window.__replaySent = 0;
+          let replayStored = null;
+          try { replayStored = sessionStorage.getItem('lthReplaySent'); } catch (e) {}
+          window.__replaySent = replayStored ? Number(replayStored) : 0;
+          const replayCount = () => {
+            window.__replaySent += 1;
+            try { sessionStorage.setItem('lthReplaySent', String(window.__replaySent)); } catch (e) {}
+          };
+          const replayBatchPort = ${JSON.stringify(`:${fake.port}/`)};
+          const replayBatchPost = (url, method) => String(method || 'GET').toUpperCase() === 'POST' && String(url || '').includes(replayBatchPort);
           const origFetch = window.fetch.bind(window);
           window.fetch = function (input, init) {
+            let tracked = false;
             try {
               const url = typeof input === 'string' ? input : (input && input.url) || '';
-              if (String(url).includes(${JSON.stringify(`:${fake.port}/`)})) window.__replaySent += 1;
+              const method = (init && init.method) || (input && input.method) || 'GET';
+              tracked = replayBatchPost(url, method);
             } catch (e) {}
-            return origFetch(input, init);
+            const pending = origFetch(input, init);
+            if (!tracked) return pending;
+            return Promise.resolve(pending).then((response) => {
+              replayCount();
+              return response;
+            });
           };
+          const OrigXHR = window.XMLHttpRequest;
+          window.XMLHttpRequest = function () {
+            const xhr = new OrigXHR();
+            const origOpen = xhr.open;
+            const origSend = xhr.send;
+            let track = false;
+            xhr.open = function (method, url) {
+              try { track = replayBatchPost(url, method); } catch (e) { track = false; }
+              return origOpen.apply(xhr, arguments);
+            };
+            xhr.send = function () {
+              if (track) xhr.addEventListener('load', function () { replayCount(); });
+              return origSend.apply(xhr, arguments);
+            };
+            return xhr;
+          };
+          if (navigator.sendBeacon) {
+            const origBeacon = navigator.sendBeacon.bind(navigator);
+            navigator.sendBeacon = function (url, data) {
+              const queued = origBeacon.call(navigator, url, data);
+              try { if (queued && String(url || '').includes(replayBatchPort)) replayCount(); } catch (e) {}
+              return queued;
+            };
+          }
         `,
       });
       const origin = `http://${HOSTNAME}:${appPort}`;
+      const journeyRows: Array<{ name: string; sent: number; received: number; markers: string[] }> = [];
+      let journeySent = 0;
+      let journeyPosts = 0;
+      const noteJourney = async (name: string, markers: string[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        const sentNow = Number(await evaluate(cdp!, 'window.__replaySent || 0')) || 0;
+        const slice = fake.posts.slice(journeyPosts);
+        const hay = slice.map((post) => decompressedReplayText(post.text)).join('\n');
+        const markersFound = markers.filter((value) => exactRecordedValue(hay, value));
+        const sent = sentNow - journeySent;
+        const received = fake.posts.length - journeyPosts;
+        journeyRows.push({ name, sent, received, markers: markersFound });
+        console.log(`REPLAY_TABLE ${name} sent=${sent} received=${received} markers=${markersFound.length}${markersFound.length ? ` ${markersFound.join(',')}` : ''}`);
+        journeySent = sentNow;
+        journeyPosts = fake.posts.length;
+      };
       // DTI is embedded on the calculator hub. There is no /tools/dti route.
       console.log('REPLAY_STEP calculators');
       await cdp.send('Page.navigate', { url: `${origin}/calculators#dti` });
@@ -625,40 +717,53 @@ test(
       assert.equal(dtiValues.label, 'Debt-to-income result');
       assert.match(dtiValues.text, /Excellent|Good|Moderate|High Risk/);
       console.log(`REPLAY_STEP dti-sliders ${sliderChanges}`);
-
-      await cdp.send('Page.navigate', { url: `${origin}/` });
-      await waitFor(cdp, 'document.querySelector("#ask-lender-input")');
-      await evaluate(
-        cdp,
-        `(() => {
-          const input = document.querySelector('#ask-lender-input');
-          const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-          set.call(input, 'ZTSEARCH9k3 miami lender');
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          return input.value;
-        })()`,
+      const dtiExact = [...dtiValues.texts, dtiValues.now, dtiValues.text, ...dtiValues.sliders].filter(
+        (value, index, all) => Boolean(value) && all.indexOf(value) === index,
       );
+      await noteJourney('calculators-dti', dtiExact);
 
-      console.log('REPLAY_STEP search');
+      console.log('REPLAY_STEP ask');
+      await cdp.send('Page.navigate', { url: `${origin}/ask?q=${encodeURIComponent(SEARCH_A)}` });
+      await waitFor(cdp, 'document.querySelector("[data-searched-name]")', 60_000);
+      const secondSearch = `${SEARCH_B} originations in Florida`;
+      await cdp.send('Page.navigate', { url: `${origin}/ask?q=${encodeURIComponent(secondSearch)}` });
+      await waitFor(cdp, 'document.querySelector("[data-specialist-event=\\"refine\\"]")', 60_000);
+      const beforeRefine = String(await evaluate(cdp, 'location.href'));
+      await evaluate(cdp, 'document.querySelector("[data-specialist-event=\\"refine\\"]").click()');
+      await waitFor(cdp, `location.href !== ${JSON.stringify(beforeRefine)}`);
+      await noteJourney('ask', [SEARCH_A, SEARCH_B]);
+
+      console.log('REPLAY_STEP home-auth');
+      await cdp.send('Page.navigate', {
+        url: `${origin}/?code=${encodeURIComponent(AUTH_CODE)}&email=${encodeURIComponent(AUTH_EMAIL)}`,
+      });
+      await waitFor(cdp, 'document.querySelector(\'a[href="#states"]\')');
+      await evaluate(cdp, 'document.querySelector(\'a[href="#states"]\').click()');
+      await waitFor(cdp, 'location.hash === "#states"');
+      await noteJourney('home-auth', [AUTH_CODE, AUTH_EMAIL]);
+
+      console.log('REPLAY_STEP my-lending');
       await evaluate(cdp, `localStorage.setItem('lth:my-lending:v1', ${JSON.stringify(JSON.stringify(workspace()))})`);
       await cdp.send('Page.navigate', { url: `${origin}/my-lending` });
       await waitFor(cdp, 'document.querySelector("#plan-notes")');
-      await evaluate(
+      const lenderShown = await evaluate(
         cdp,
         `(() => {
           const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
           const label = document.querySelector('#plan-label');
-          set.call(label, 'ZTPLAN9k3 Maple');
+          set.call(label, ${JSON.stringify(PLAN_LABEL)});
           label.dispatchEvent(new Event('input', { bubbles: true }));
           const notes = document.querySelector('#plan-notes');
           const noteSet = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-          noteSet.call(notes, 'ZTNOTE9k3 private zt9k3@replay.test');
+          noteSet.call(notes, ${JSON.stringify(`${PLAN_NOTE} ${AUTH_EMAIL}`)});
           notes.dispatchEvent(new Event('input', { bubbles: true }));
-          return document.body.innerText.includes('ZTLENDER9k3');
+          return document.body.innerText.includes(${JSON.stringify(LENDER_NAME)});
         })()`,
       );
+      assert.equal(lenderShown, true, 'saved lender name was not on the page');
+      await noteJourney('my-lending', [PLAN_LABEL, PLAN_NOTE, LENDER_NAME, LENDER_SLUG, AUTH_EMAIL]);
 
-      console.log('REPLAY_STEP my-lending');
+      console.log('REPLAY_STEP loan-estimate');
       await cdp.send('Page.navigate', { url: `${origin}/tools/loan-estimate-analyzer` });
       await waitFor(cdp, 'document.querySelector("#le-loan") && document.querySelector(\'button[type="submit"]\')');
       await evaluate(
@@ -670,17 +775,28 @@ test(
             set.call(input, value);
             input.dispatchEvent(new Event('input', { bubbles: true }));
           };
-          fill('le-loan', '184237');
-          fill('le-rate', '6.41');
-          fill('le-orig', '4321');
+          fill('le-loan', ${JSON.stringify(LOAN_AMOUNT)});
+          fill('le-rate', ${JSON.stringify(LOAN_RATE)});
+          fill('le-orig', ${JSON.stringify(LOAN_ORIGINATION)});
           fill('le-points', '0');
           fill('le-credits', '0');
           document.querySelector('button[type="submit"]').click();
           return document.getElementById('le-loan').value;
         })()`,
       );
-      await new Promise((resolve) => setTimeout(resolve, 8000));
-      const sent = Number(await evaluate(cdp, 'window.__replaySent || 0')) || 0;
+      await noteJourney('loan-estimate', [LOAN_AMOUNT, LOAN_RATE, LOAN_ORIGINATION]);
+
+      const deadline = Date.now() + 20_000;
+      let stable = 0;
+      let lastSent = -1;
+      let sent = 0;
+      while (Date.now() < deadline && stable < 4) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        sent = Number(await evaluate(cdp, 'window.__replaySent || 0')) || 0;
+        if (sent === fake.posts.length && sent === lastSent) stable += 1;
+        else stable = 0;
+        lastSent = sent;
+      }
       const diag = await evaluate(
         cdp,
         `JSON.stringify({
@@ -699,31 +815,24 @@ test(
       );
       console.log(`REPLAY_DIAG ${String(diag)}`);
       console.log(`REPLAY_HITS ${fake.hits.slice(0, 12).join(' | ')}`);
-      await cdp.send('Page.navigate', { url: 'about:blank' });
-      const deadline = Date.now() + 15_000;
-      let stable = 0;
-      let lastCount = -1;
-      while (Date.now() < deadline && stable < 4) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        const count = fake.posts.length;
-        if (count === lastCount && fake.posts.some((post) => post.text.includes('"$snapshot"'))) stable += 1;
-        else stable = 0;
-        lastCount = count;
-      }
 
       const replay = fake.posts.filter((post) => post.text.includes('"$snapshot"'));
       const invalid = replay.filter((post) => !post.valid);
-      // Search the decompressed snapshot. Compressed latin1 bytes are not text
-      // and can contain short digit runs by chance.
-      const haystack = replay.map((post) => decompressedReplayText(post.text)).join('\n');
-      const secrets = [...SENTINELS, ...dtiValues.texts, dtiValues.now, dtiValues.text, ...dtiValues.sliders].filter(
-        (value, index, all) => Boolean(value) && value.length >= 4 && all.indexOf(value) === index,
+      const haystack = fake.posts.map((post) => decompressedReplayText(post.text)).join('\n');
+      const secrets = [...MARKERS, ...dtiExact, LOAN_AMOUNT, LOAN_RATE, LOAN_ORIGINATION].filter(
+        (value, index, all) => Boolean(value) && all.indexOf(value) === index,
       );
-      const found = secrets.filter((value) => privateValueAppears(haystack, value));
+      const found = secrets.filter((value) => exactRecordedValue(haystack, value));
+      const received = fake.posts.length;
       console.log(`REPLAY_BATCHES_SENT ${sent}`);
-      console.log(`REPLAY_BATCHES_RECEIVED ${replay.length}`);
-      console.log(`REPLAY_HTTP_POSTS_RECEIVED ${fake.posts.length}`);
+      console.log(`REPLAY_BATCHES_RECEIVED ${received}`);
+      console.log(`REPLAY_SNAPSHOT_BATCHES ${replay.length}`);
+      console.log(`REPLAY_HTTP_POSTS_RECEIVED ${received}`);
       console.log(`REPLAY_VALUES_FOUND ${found.length}`);
+      for (const row of journeyRows) {
+        console.log(`REPLAY_TABLE ${row.name} | sent ${row.sent} | received ${row.received} | markers ${row.markers.length}`);
+      }
+      console.log(`REPLAY_TABLE total | sent ${sent} | received ${received} | markers ${found.length}`);
       if (found.length) {
         console.log(`REPLAY_VALUES ${found.join(',')}`);
         for (const value of found) {
@@ -732,8 +841,10 @@ test(
           }
         }
       }
-      assert.ok(replay.length > 0, `no replay batch arrived (${fake.posts.length} posts)`);
+      assert.ok(replay.length > 0, `no replay batch arrived (${received} posts)`);
       assert.equal(invalid.length, 0, 'a replay batch did not parse');
+      assert.ok(sent >= 3, `client sent ${sent} batches`);
+      assert.equal(sent, received, `sent ${sent} did not match received ${received}`);
       assert.deepEqual(found, []);
     } catch (error) {
       console.log(`REPLAY_HITS_ON_FAIL ${fake.hits.slice(0, 20).join(' | ')}`);
@@ -741,6 +852,11 @@ test(
       throw error;
     } finally {
       await stop();
+      try {
+        rmSync(userData, { recursive: true, force: true });
+      } catch {
+        /* Chrome may still be releasing the profile. The task cleanup removes it. */
+      }
     }
   },
 );
@@ -770,9 +886,9 @@ function workspace(): unknown {
       {
         id: 'lender-replay',
         planId: 'plan-replay',
-        lenderSlug: 'zt-lender',
-        lenderName: 'ZTLENDER9k3 Mortgage',
-        profilePath: '/lenders/zt-lender',
+        lenderSlug: LENDER_SLUG,
+        lenderName: `${LENDER_NAME} Mortgage`,
+        profilePath: `/lenders/${LENDER_SLUG}`,
         status: 'researching',
         notes: '',
         savedAt: '2026-12-31T00:00:00.000Z',

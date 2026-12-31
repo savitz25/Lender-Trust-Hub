@@ -234,13 +234,126 @@ export const REPLAY_VALUE_ATTRIBUTES = [
   'label',
 ] as const;
 
-const REPLAY_VALUE_ATTRIBUTE_SET = new Set<string>(REPLAY_VALUE_ATTRIBUTES);
-
 /** Positioning declarations that encode a slider or the DTI bar. Colors stay. */
 const REPLAY_STYLE_POSITION = /(width|min-width|max-width|height|left|right|top|bottom|flex-basis|transform)\s*:\s*[^;]*/gi;
 
+/** URL attributes recorded by rrweb. Query and hash are removed before compression. */
+const REPLAY_URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'srcset', 'xlink:href']);
+
+/**
+ * data-* values copied from search text, typed input, or URL parameters.
+ * Static flags and public catalog ids are not in this list.
+ */
+export const REPLAY_PRIVATE_DATA_ATTRIBUTES = [
+  'data-searched-name',
+  'data-journey-src',
+  'data-journey-state',
+  'data-journey-county',
+  'data-embed-src',
+  'data-entity',
+] as const;
+
+const REPLAY_PRIVATE_DATA_ATTRIBUTE_SET = new Set<string>(REPLAY_PRIVATE_DATA_ATTRIBUTES);
+const REPLAY_URL_BASE = 'https://replay-mask.invalid/base/';
+
 export function maskReplayStyleValue(value: string): string {
   return value.replace(REPLAY_STYLE_POSITION, (part) => part.replace(/\d+(?:\.\d+)?/g, '0'));
+}
+
+function replayStars(value: string): string {
+  return '*'.repeat(Math.max(value.length, 1));
+}
+
+/** Origin + path only. Relative stays relative. Anything that does not parse is starred. */
+function maskReplayUrlValue(raw: string): string {
+  const value = raw.trim();
+  if (!value || /[\u0000-\u0020]/.test(value)) return replayStars(raw);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https?:/i.test(value)) return replayStars(raw);
+
+  if (value.startsWith('//')) {
+    try {
+      const url = new URL(`https:${value}`);
+      if (!url.host || (url.protocol !== 'http:' && url.protocol !== 'https:')) return replayStars(raw);
+      return `//${url.host}${url.pathname}`;
+    } catch {
+      return replayStars(raw);
+    }
+  }
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (!url.host || (url.protocol !== 'http:' && url.protocol !== 'https:')) return replayStars(raw);
+      return `${url.protocol}//${url.host}${url.pathname}`;
+    } catch {
+      return replayStars(raw);
+    }
+  }
+
+  const cutAt = value.search(/[?#]/);
+  const kept = cutAt === -1 ? value : value.slice(0, cutAt);
+  try {
+    const parsed = new URL(value, REPLAY_URL_BASE);
+    if (parsed.origin !== 'https://replay-mask.invalid') return replayStars(raw);
+  } catch {
+    return replayStars(raw);
+  }
+  if (kept === '') return '';
+  if (kept.includes('\\')) return replayStars(raw);
+  try {
+    const url = new URL(kept, REPLAY_URL_BASE);
+    if (url.origin !== 'https://replay-mask.invalid') return replayStars(raw);
+    if (kept.startsWith('/')) return url.pathname;
+    const basePath = '/base/';
+    if (url.pathname.startsWith(basePath)) return url.pathname.slice(basePath.length);
+    return url.pathname;
+  } catch {
+    return replayStars(raw);
+  }
+}
+
+function maskReplaySrcset(raw: string): string {
+  const pieces = raw.split(',');
+  const masked: string[] = [];
+  for (const piece of pieces) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const space = trimmed.search(/\s/);
+    const urlPart = space === -1 ? trimmed : trimmed.slice(0, space);
+    const descriptor = space === -1 ? '' : trimmed.slice(space);
+    const next = maskReplayUrlValue(urlPart);
+    if (!next || next.includes('*')) return replayStars(raw);
+    masked.push(`${next}${descriptor}`);
+  }
+  if (!masked.length) return replayStars(raw);
+  return masked.join(', ');
+}
+
+function savedLenderHref(
+  cleaned: string,
+  element?: { closest?: (selector: string) => unknown } | null,
+): string {
+  if (!cleaned || cleaned.includes('*') || !element?.closest?.('[data-saved-lender]')) return cleaned;
+  const rewrite = (pathname: string, prefix: string): string | null => {
+    if (!/^\/lenders\/[^/]+\/?$/.test(pathname)) return null;
+    return `${prefix}/lenders/[masked]`;
+  };
+  try {
+    if (/^https?:\/\//i.test(cleaned)) {
+      const url = new URL(cleaned);
+      return rewrite(url.pathname, `${url.protocol}//${url.host}`) ?? cleaned;
+    }
+    if (cleaned.startsWith('//')) {
+      const url = new URL(`https:${cleaned}`);
+      return rewrite(url.pathname, `//${url.host}`) ?? cleaned;
+    }
+  } catch {
+    return replayStars(cleaned);
+  }
+  const path = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  const next = rewrite(path, '');
+  if (!next) return cleaned;
+  return cleaned.startsWith('/') ? next : next.slice(1);
 }
 
 /**
@@ -248,11 +361,13 @@ export function maskReplayStyleValue(value: string): string {
  * before rrweb compresses the snapshot. aria-label is masked when it carries
  * a value (digits, money, percent, email) or sits in a data-ph-mask region.
  * Static control names stay so the live accessible name is not the thing we strip.
+ * URL attributes keep origin and path only, because rrweb expands #hash links
+ * to the full page URL before this function runs.
  */
 export function maskReplayDomAttribute(
   name: string,
   value: string,
-  element?: Element,
+  element?: { closest?: (selector: string) => unknown } | null,
   maskedRegion = false,
 ): string {
   const lower = name.toLowerCase();
@@ -273,19 +388,22 @@ export function maskReplayDomAttribute(
     return value;
   }
   if (lower === 'style') return maskReplayStyleValue(value);
+  if (REPLAY_PRIVATE_DATA_ATTRIBUTE_SET.has(lower)) return replayStars(value);
+  if (lower === 'srcset') return maskReplaySrcset(value);
+  if (REPLAY_URL_ATTRIBUTES.has(lower)) {
+    const stripped = maskReplayUrlValue(value);
+    return lower === 'href' ? savedLenderHref(stripped, element) : stripped;
+  }
   return value;
 }
 
-/** Session replay attribute mask. Leaves class/id alone and strips search text from URLs. */
-export function maskReplayAttribute(name: string, value: string): string {
-  const lower = name.toLowerCase();
-  if (REPLAY_VALUE_ATTRIBUTE_SET.has(lower) || lower === 'data-searched-name' || lower === 'style') {
-    return maskReplayDomAttribute(lower, value);
-  }
-  if (lower === 'href' || lower === 'src' || lower === 'action' || lower === 'formaction') {
-    return sanitizeAnalyticsUrl(value) ?? value.split('#')[0]?.split('?')[0] ?? value;
-  }
-  return value;
+/** Session replay attribute mask. Same rules as the recorder mask. */
+export function maskReplayAttribute(
+  name: string,
+  value: string,
+  element?: { closest?: (selector: string) => unknown } | null,
+): string {
+  return maskReplayDomAttribute(name, value, element);
 }
 
 /** Autocapture element fields that can echo user-entered text (labels, values, tooltips). */
@@ -362,24 +480,39 @@ function maskReplayString(value: string): string {
   return '*'.repeat(value.length);
 }
 
-function maskReplayAttributes(attributes: unknown): void {
+const SAVED_LENDER_REGION = {
+  closest(selector: string) {
+    return selector === '[data-saved-lender]' ? SAVED_LENDER_REGION : null;
+  },
+};
+
+function maskReplayAttributes(attributes: unknown, maskValues: boolean, savedLender: boolean): void {
   if (!attributes || typeof attributes !== 'object') return;
+  const element = savedLender ? SAVED_LENDER_REGION : undefined;
+  const apply = (name: string, value: string): string | null => {
+    const lower = name.toLowerCase();
+    const url = REPLAY_URL_ATTRIBUTES.has(lower);
+    const privateData = REPLAY_PRIVATE_DATA_ATTRIBUTE_SET.has(lower);
+    if (!url && !privateData && !(maskValues && REPLAY_TEXT_ATTRS.has(lower))) return null;
+    return maskReplayDomAttribute(name, value, element, maskValues);
+  };
   if (Array.isArray(attributes)) {
     for (const item of attributes) {
       if (!item || typeof item !== 'object') continue;
       const record = item as Record<string, unknown>;
-      const name = typeof record.name === 'string' ? record.name.toLowerCase() : '';
-      if (REPLAY_TEXT_ATTRS.has(name) && typeof record.value === 'string') {
-        record.value = maskReplayDomAttribute(name, record.value, undefined, true);
-      }
+      const name = typeof record.name === 'string' ? record.name : '';
+      if (typeof record.value !== 'string') continue;
+      const next = apply(name, record.value);
+      if (next != null) record.value = next;
     }
     return;
   }
   const record = attributes as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!REPLAY_TEXT_ATTRS.has(key.toLowerCase())) continue;
     const value = record[key];
-    if (typeof value === 'string') record[key] = maskReplayDomAttribute(key, value, undefined, true);
+    if (typeof value !== 'string') continue;
+    const next = apply(key, value);
+    if (next != null) record[key] = next;
   }
 }
 
@@ -401,14 +534,17 @@ export function maskReplaySnapshotText(
   selector: string = REPLAY_MASK_TEXT_SELECTOR,
   depth = 0,
   inherited = false,
+  savedLender = false,
 ): void {
   if (depth > 48 || node == null || typeof node !== 'object') return;
   const maskAll = selectorMasksAllText(selector);
   if (Array.isArray(node)) {
-    for (const item of node) maskReplaySnapshotText(item, selector, depth + 1, inherited || maskAll);
+    for (const item of node) maskReplaySnapshotText(item, selector, depth + 1, inherited || maskAll, savedLender);
     return;
   }
   const obj = node as Record<string, unknown>;
+  const attrs = replayAttributeMap(obj.attributes);
+  const inSavedLender = savedLender || Object.prototype.hasOwnProperty.call(attrs, 'data-saved-lender');
   const masked =
     maskAll ||
     inherited ||
@@ -418,21 +554,20 @@ export function maskReplaySnapshotText(
         obj.attributes,
         selector,
       ));
-  if (masked) {
-    if (typeof obj.textContent === 'string') obj.textContent = maskReplayString(obj.textContent);
-    maskReplayAttributes(obj.attributes);
-    if (
-      typeof obj.value === 'string' &&
-      typeof obj.id === 'number' &&
-      obj.name == null &&
-      typeof obj.tagName !== 'string' &&
-      obj.textContent == null
-    ) {
-      obj.value = maskReplayString(obj.value);
-    }
+  if (masked && typeof obj.textContent === 'string') obj.textContent = maskReplayString(obj.textContent);
+  if (obj.attributes != null) maskReplayAttributes(obj.attributes, masked, inSavedLender);
+  if (
+    masked &&
+    typeof obj.value === 'string' &&
+    typeof obj.id === 'number' &&
+    obj.name == null &&
+    typeof obj.tagName !== 'string' &&
+    obj.textContent == null
+  ) {
+    obj.value = maskReplayString(obj.value);
   }
   for (const value of Object.values(obj)) {
-    if (value && typeof value === 'object') maskReplaySnapshotText(value, selector, depth + 1, masked);
+    if (value && typeof value === 'object') maskReplaySnapshotText(value, selector, depth + 1, masked, inSavedLender);
   }
 }
 

@@ -11,7 +11,7 @@ permissions:
 jobs:
   save-retry:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,3 +29,8 @@ jobs:
         env:
           LENDER_BROWSER_TOOLS: ${{ runner.temp }}/lender-browser-tools
         run: node --test tests/my-lending/save-button.browser.test.mjs
+      - name: Replay attribute privacy against a local fake PostHog
+        run: |
+          CHROME="$(find "$HOME/.cache/ms-playwright" -type f -name chrome -path '*/chrome-linux/*' | head -n 1)"
+          test -n "$CHROME"
+          CHROME_PATH="$CHROME" npm run test:analytics-replay

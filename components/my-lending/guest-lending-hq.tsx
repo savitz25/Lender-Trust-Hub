@@ -1416,7 +1416,7 @@ function LenderList({
 }) {
   void planId;
   return (
-    <ul className="space-y-3" data-ph-mask>
+    <ul className="space-y-3" data-ph-mask data-saved-lender="">
       {items.map((l) => (
         <li
           key={l.id}
