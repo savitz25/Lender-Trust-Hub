@@ -35,6 +35,10 @@ export const POSTHOG_INIT_CONFIG = {
   autocapture: true,
   disable_session_recording: false,
   disable_surveys: true,
+  // Remote project config can turn heatmaps on. Keep both the current and
+  // deprecated option names false so $$heatmap never records full URLs.
+  capture_heatmaps: false,
+  enable_heatmaps: false,
   session_recording: {
     maskAllInputs: true,
     maskInputOptions: {

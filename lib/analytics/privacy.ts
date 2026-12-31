@@ -788,13 +788,76 @@ export function suppressExceptionCapture<
   return event;
 }
 
+/** Strip query and hash from a heatmap URL key. Throws when the key cannot be cleaned. */
+export function stripHeatmapUrlKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('heatmap url key is empty');
+  try {
+    const url = new URL(trimmed, URL_BASE);
+    url.search = '';
+    url.hash = '';
+    url.username = '';
+    url.password = '';
+    const absolute = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//');
+    const cleaned = absolute ? `${url.origin}${url.pathname}` : url.pathname || '/';
+    if (!cleaned || cleaned.includes('?') || cleaned.includes('#')) {
+      throw new Error('heatmap url key still contains a query or hash');
+    }
+    return cleaned;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('heatmap url')) throw error;
+    const withoutHash = trimmed.split('#')[0] || '';
+    const withoutQuery = withoutHash.split('?')[0] || '';
+    if (!withoutQuery || withoutQuery.includes('?') || withoutQuery.includes('#')) {
+      throw new Error('heatmap url key sanitize failed');
+    }
+    return withoutQuery;
+  }
+}
+
+function heatmapDataRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('heatmap data is not an object');
+    }
+    return parsed as Record<string, unknown>;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('heatmap data is not an object');
+  }
+  return value as Record<string, unknown>;
+}
+
+/** Rewrite `$heatmap_data` keys so query strings and hashes never leave the browser. */
+export function sanitizeHeatmapData(properties: Record<string, unknown>): void {
+  if (!('$heatmap_data' in properties)) return;
+  const source = heatmapDataRecord(properties.$heatmap_data);
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    const nextKey = stripHeatmapUrlKey(key);
+    if (nextKey in cleaned && Array.isArray(cleaned[nextKey]) && Array.isArray(value)) {
+      cleaned[nextKey] = [...(cleaned[nextKey] as unknown[]), ...value];
+    } else if (!(nextKey in cleaned)) {
+      cleaned[nextKey] = value;
+    }
+  }
+  properties.$heatmap_data = cleaned;
+}
+
+function isHeatmapCapture(event: { event?: string; properties?: Record<string, unknown> }): boolean {
+  if (event.event === '$heatmap' || event.event === '$$heatmap') return true;
+  return Boolean(event.properties && '$heatmap_data' in event.properties);
+}
+
 export function sanitizeCaptureResult<
   T extends {
+    event?: string;
     properties?: Record<string, unknown>;
     $set?: Record<string, unknown>;
     $set_once?: Record<string, unknown>;
   } | null,
->(event: T): SanitizedCaptureEvent<T> {
+>(event: T): SanitizedCaptureEvent<T> | null {
   if (!event) return event as SanitizedCaptureEvent<T>;
   try {
     if (event.properties) sanitizePageviewProperties(event.properties);
@@ -803,6 +866,13 @@ export function sanitizeCaptureResult<
       for (const key of [...PAGE_URL_PROPERTY_KEYS, '$pathname']) {
         delete event.properties[key];
       }
+    }
+  }
+  if (isHeatmapCapture(event)) {
+    try {
+      if (event.properties) sanitizeHeatmapData(event.properties);
+    } catch {
+      return null;
     }
   }
   finishPrivacyPayload(event);

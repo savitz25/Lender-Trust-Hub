@@ -13,6 +13,8 @@ import {
   sanitizeAnalyticsRequestBody,
   sanitizeAnalyticsUrl,
   sanitizeCaptureResult,
+  sanitizeHeatmapData,
+  stripHeatmapUrlKey,
   stripElementsChainText,
   suppressExceptionCapture,
 } from './privacy';
@@ -147,8 +149,10 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.match(source, /sanitizeCaptureResult/);
   assert.match(source, /isPosthogExcludedPath/);
   assert.match(source, /input\[type="password"\]/);
-  assert.equal('capture_heatmaps' in POSTHOG_INIT_CONFIG, false);
-  assert.equal('enable_heatmaps' in POSTHOG_INIT_CONFIG, false);
+  assert.equal(POSTHOG_INIT_CONFIG.capture_heatmaps, false);
+  assert.equal(POSTHOG_INIT_CONFIG.enable_heatmaps, false);
+  assert.match(source, /capture_heatmaps:\s*false/);
+  assert.match(source, /enable_heatmaps:\s*false/);
   assert.doesNotMatch(source, /capture_heatmaps\s*:\s*true/);
   assert.doesNotMatch(source, /enable_heatmaps\s*:\s*true/);
 });
@@ -199,6 +203,8 @@ test('recorder strips url queries and private data attributes before compression
 
 test('heatmaps stay off and a queried current url is stripped before send', () => {
   const source = readFileSync(path.join(HERE, 'posthog-browser.ts'), 'utf8');
+  assert.match(source, /capture_heatmaps:\s*false/);
+  assert.match(source, /enable_heatmaps:\s*false/);
   assert.doesNotMatch(source, /capture_heatmaps\s*:\s*true/);
   assert.doesNotMatch(source, /enable_heatmaps\s*:\s*true/);
   const marker = 'zebraquokkaplum';
@@ -224,6 +230,53 @@ test('heatmaps stay off and a queried current url is stripped before send', () =
   assert.equal(body.includes(marker), false);
   assert.equal(body.includes('code='), false);
   assert.equal(body.includes('email='), false);
+});
+
+test('heatmap data keys drop query strings and hashes before send', () => {
+  const marker = 'zebraquokkaplum';
+  const event = sanitizeCaptureResult({
+    event: '$$heatmap',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: `https://www.lendertrusthub.com/ask?q=${marker}&code=${marker}&email=${marker}@example.test#results`,
+      $heatmap_data: {
+        [`https://www.lendertrusthub.com/ask?q=${marker}&state=FL#results`]: [{ x: 12, y: 40, type: 'click' }],
+        [`https://www.lendertrusthub.com/?code=${marker}&email=${marker}@example.test#states`]: [{ x: 8, y: 16, type: 'click' }],
+        [`/ask?q=${marker}#top`]: [{ x: 1, y: 2, type: 'mousemove' }],
+      },
+    },
+  });
+  assert.ok(event);
+  const data = event?.properties?.$heatmap_data as Record<string, unknown>;
+  const keys = Object.keys(data);
+  assert.deepEqual(keys.sort(), ['/ask', 'https://www.lendertrusthub.com/', 'https://www.lendertrusthub.com/ask'].sort());
+  const body = JSON.stringify(event);
+  assert.equal(body.includes(marker), false);
+  assert.equal(body.includes('q='), false);
+  assert.equal(body.includes('code='), false);
+  assert.equal(body.includes('email='), false);
+  assert.equal(body.includes('#results'), false);
+  assert.equal(body.includes('#states'), false);
+  assert.equal(stripHeatmapUrlKey(`https://www.lendertrusthub.com/ask?q=${marker}#x`), 'https://www.lendertrusthub.com/ask');
+
+  const dropped = sanitizeCaptureResult({
+    event: '$$heatmap',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $heatmap_data: 'not-an-object',
+    },
+  });
+  assert.equal(dropped, null);
+
+  const properties: Record<string, unknown> = {
+    $heatmap_data: {
+      [`https://www.lendertrusthub.com/ask?q=${marker}`]: [{ x: 1, y: 1 }],
+    },
+  };
+  sanitizeHeatmapData(properties);
+  assert.deepEqual(Object.keys(properties.$heatmap_data as Record<string, unknown>), [
+    'https://www.lendertrusthub.com/ask',
+  ]);
 });
 
 test('uncompressed snapshots strip saved lender hrefs and searched names', () => {

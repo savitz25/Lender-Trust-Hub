@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createReadStream, existsSync, readdirSync, readFileSync, rmSync, statSync, statfsSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -209,6 +210,23 @@ function collectText(value: unknown, out: string[], depth = 0): void {
   }
 }
 
+function payloadHasSnapshot(text: string): boolean {
+  if (text.includes('"$snapshot"') || text.includes('"$snapshot_items"')) return true;
+  const inflated = decompressedReplayText(text);
+  return inflated.includes('"$snapshot"') || inflated.includes('"$snapshot_items"');
+}
+
+function payloadHasHeatmap(text: string): boolean {
+  if (text.includes('"$$heatmap"') || text.includes('"$heatmap"') || text.includes('"$heatmap_data"')) return true;
+  const inflated = decompressedReplayText(text);
+  return inflated.includes('"$$heatmap"') || inflated.includes('"$heatmap"') || inflated.includes('"$heatmap_data"');
+}
+
+function heatmapQueryLeak(text: string): boolean {
+  const hay = `${text}\n${decompressedReplayText(text)}`;
+  return /[?&](?:q|code|email)=/i.test(hay);
+}
+
 function decodeBody(buf: Buffer, encoding: string | undefined): string {
   const gzip = encoding === 'gzip' || (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b);
   const raw = gzip ? zlib.gunzipSync(buf) : buf;
@@ -259,6 +277,12 @@ function startFakePosthog(port = 0): Promise<{ port: number; posts: Captured[]; 
     sessionRecording: { sampleRate: null, minimumDurationMilliseconds: null },
     hasFeatureFlags: false,
     capturePerformance: false,
+    heatmaps: true,
+  };
+  const decide = {
+    ...config,
+    featureFlags: {},
+    supportedCompression: ['gzip', 'gzip-js'],
   };
   const server = createServer(async (req, res) => {
     const url = req.url || '/';
@@ -285,6 +309,11 @@ function startFakePosthog(port = 0): Promise<{ port: number; posts: Captured[]; 
       res.end(JSON.stringify(config));
       return;
     }
+    if (url.includes('/decide') || url.includes('/flags')) {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(decide));
+      return;
+    }
     if (url.includes('lazy-recorder') || url.includes('/recorder')) {
       res.writeHead(200, { 'content-type': 'application/javascript', 'cache-control': 'no-store' });
       createReadStream(recorder).pipe(res);
@@ -301,8 +330,7 @@ function startFakePosthog(port = 0): Promise<{ port: number; posts: Captured[]; 
         valid = parsed !== null && typeof parsed === 'object';
         const pieces: string[] = [];
         collectText(parsed, pieces);
-        replay = pieces.some((piece) => piece.includes('"$snapshot"') || piece.includes('"type":') || piece.includes('rrweb'));
-        replay = replay || text.includes('"$snapshot"');
+        replay = payloadHasSnapshot(text);
       } catch {
         text = buf.toString('utf8');
         valid = false;
@@ -380,24 +408,54 @@ type Cdp = {
   close: () => void;
 };
 
-async function connectPage(debugPort: number): Promise<Cdp> {
-  const deadline = Date.now() + 20_000;
-  let target = '';
+async function waitForDevtoolsPage(
+  debugPort: number,
+  browser: ChildProcess,
+  timeoutMs = 45_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  let delay = 100;
+  let last = 'Chrome DevTools has not answered yet';
   while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
-      const pages = (await response.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-      const page = pages.find((item) => item.type === 'page' && item.webSocketDebuggerUrl);
-      if (page?.webSocketDebuggerUrl) {
-        target = page.webSocketDebuggerUrl;
-        break;
-      }
-    } catch {
-      /* Chrome is still starting. */
+    if (browser.exitCode != null) {
+      throw new Error(`Chrome exited before DevTools was ready (code ${browser.exitCode}): ${last}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      const versionResponse = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
+      if (versionResponse.ok) {
+        const listResponse = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+        const targets = (await listResponse.json()) as Array<{
+          type?: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const page =
+          targets.find((item) => item.type === 'page' && item.webSocketDebuggerUrl) ||
+          targets.find((item) => Boolean(item.webSocketDebuggerUrl));
+        if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl;
+        last = `DevTools listed ${targets.length} targets without a page websocket`;
+      } else {
+        last = `DevTools /json/version status ${versionResponse.status}`;
+      }
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    delay = Math.min(Math.round(delay * 1.6), 1_000);
   }
-  if (!target) throw new Error('Chrome DevTools page was not available');
+  throw new Error(`Chrome DevTools page was not available: ${last}`);
+}
+
+async function connectPage(debugPort: number, browser: ChildProcess, chromeStderr = ''): Promise<Cdp> {
+  try {
+    return await connectPageSocket(debugPort, browser);
+  } catch (error) {
+    const detail = chromeStderr.trim() ? ` :: ${chromeStderr.trim().slice(-800)}` : '';
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${detail}`);
+  }
+}
+
+async function connectPageSocket(debugPort: number, browser: ChildProcess): Promise<Cdp> {
+  const target = await waitForDevtoolsPage(debugPort, browser);
   const ws = new WebSocket(target);
   await new Promise<void>((resolve, reject) => {
     ws.addEventListener('open', () => resolve());
@@ -514,23 +572,28 @@ test(
         });
       });
     });
-    const userData = path.join(process.env.TEMP || 'C:\\Users\\makei\\AppData\\Local\\Temp', `lender-replay-${process.pid}`);
-    const browser = spawn(
-      chrome,
-      [
-        '--headless=new',
-        '--disable-gpu',
-        '--no-first-run',
-        '--disable-sync',
-        '--disable-blink-features=AutomationControlled',
-        `--user-agent=${CHROME_UA}`,
-        `--user-data-dir=${userData}`,
-        `--remote-debugging-port=${debugPort}`,
-        `--host-resolver-rules=MAP ${HOSTNAME} 127.0.0.1`,
-        'about:blank',
-      ],
-      { stdio: 'ignore', windowsHide: true },
-    );
+    const userData = path.join(os.tmpdir(), `lender-replay-${process.pid}`);
+    const chromeArgs = [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--disable-sync',
+      '--disable-blink-features=AutomationControlled',
+      `--user-agent=${CHROME_UA}`,
+      `--user-data-dir=${userData}`,
+      `--remote-debugging-port=${debugPort}`,
+      '--remote-debugging-address=127.0.0.1',
+      `--host-resolver-rules=MAP ${HOSTNAME} 127.0.0.1`,
+    ];
+    if (process.platform !== 'win32') {
+      chromeArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage');
+    }
+    chromeArgs.push('about:blank');
+    const browser = spawn(chrome, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let chromeStderr = '';
+    browser.stderr?.on('data', (chunk: Buffer | string) => {
+      chromeStderr = `${chromeStderr}${String(chunk)}`.slice(-4_000);
+    });
     let cdp: Cdp | null = null;
     const stop = async () => {
       cdp?.close();
@@ -540,7 +603,7 @@ test(
     };
     try {
       await waitForHttp(appPort);
-      cdp = await connectPage(debugPort);
+      cdp = await connectPage(debugPort, browser, chromeStderr);
       await cdp.send('Page.enable');
       await cdp.send('Emulation.setUserAgentOverride', {
         userAgent: CHROME_UA,
@@ -615,9 +678,29 @@ test(
           };
           const replayBatchPort = ${JSON.stringify(`:${fake.port}/`)};
           const replayBatchPost = (url, method) => String(method || 'GET').toUpperCase() === 'POST' && String(url || '').includes(replayBatchPort);
+          const payloadHasSnapshot = async (data) => {
+            try {
+              if (data == null) return false;
+              if (typeof data === 'string') return data.includes('$snapshot');
+              let buf = null;
+              if (typeof Blob !== 'undefined' && data instanceof Blob) buf = new Uint8Array(await data.arrayBuffer());
+              else if (data instanceof ArrayBuffer) buf = new Uint8Array(data);
+              else if (ArrayBuffer.isView(data)) buf = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+              else return String(data).includes('$snapshot');
+              if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b && typeof DecompressionStream === 'function') {
+                const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+                const text = await new Response(stream).text();
+                return text.includes('$snapshot');
+              }
+              return new TextDecoder().decode(buf).includes('$snapshot');
+            } catch (e) {
+              return false;
+            }
+          };
           const origFetch = window.fetch.bind(window);
           window.fetch = function (input, init) {
             let tracked = false;
+            let body = init && init.body;
             try {
               const url = typeof input === 'string' ? input : (input && input.url) || '';
               const method = (init && init.method) || (input && input.method) || 'GET';
@@ -625,8 +708,13 @@ test(
             } catch (e) {}
             const pending = origFetch(input, init);
             if (!tracked) return pending;
-            return Promise.resolve(pending).then((response) => {
-              replayCount();
+            return Promise.resolve(pending).then(async (response) => {
+              try {
+                if (body == null && input && typeof input.clone === 'function') {
+                  body = await input.clone().arrayBuffer();
+                }
+                if (await payloadHasSnapshot(body)) replayCount();
+              } catch (e) {}
               return response;
             });
           };
@@ -640,8 +728,12 @@ test(
               try { track = replayBatchPost(url, method); } catch (e) { track = false; }
               return origOpen.apply(xhr, arguments);
             };
-            xhr.send = function () {
-              if (track) xhr.addEventListener('load', function () { replayCount(); });
+            xhr.send = function (data) {
+              if (track) {
+                xhr.addEventListener('load', function () {
+                  payloadHasSnapshot(data).then(function (ok) { if (ok) replayCount(); });
+                });
+              }
               return origSend.apply(xhr, arguments);
             };
             return xhr;
@@ -650,7 +742,11 @@ test(
             const origBeacon = navigator.sendBeacon.bind(navigator);
             navigator.sendBeacon = function (url, data) {
               const queued = origBeacon.call(navigator, url, data);
-              try { if (queued && String(url || '').includes(replayBatchPort)) replayCount(); } catch (e) {}
+              try {
+                if (queued && String(url || '').includes(replayBatchPort)) {
+                  payloadHasSnapshot(data).then(function (ok) { if (ok) replayCount(); });
+                }
+              } catch (e) {}
               return queued;
             };
           }
@@ -667,7 +763,7 @@ test(
         const hay = slice.map((post) => decompressedReplayText(post.text)).join('\n');
         const markersFound = markers.filter((value) => exactRecordedValue(hay, value));
         const sent = sentNow - journeySent;
-        const received = fake.posts.length - journeyPosts;
+        const received = slice.filter((post) => payloadHasSnapshot(post.text)).length;
         journeyRows.push({ name, sent, received, markers: markersFound });
         console.log(`REPLAY_TABLE ${name} sent=${sent} received=${received} markers=${markersFound.length}${markersFound.length ? ` ${markersFound.join(',')}` : ''}`);
         journeySent = sentNow;
@@ -720,7 +816,13 @@ test(
       const dtiExact = [...dtiValues.texts, dtiValues.now, dtiValues.text, ...dtiValues.sliders].filter(
         (value, index, all) => Boolean(value) && all.indexOf(value) === index,
       );
+      const dtiFlushDeadline = Date.now() + 15_000;
+      while (Date.now() < dtiFlushDeadline && !fake.posts.some((post) => payloadHasSnapshot(post.text))) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       await noteJourney('calculators-dti', dtiExact);
+      const dtiReplayBatches = journeyRows.find((row) => row.name === 'calculators-dti')?.received || 0;
+      assert.ok(dtiReplayBatches >= 1, `calculators#dti produced ${dtiReplayBatches} replay batches`);
 
       console.log('REPLAY_STEP ask');
       await cdp.send('Page.navigate', { url: `${origin}/ask?q=${encodeURIComponent(SEARCH_A)}` });
@@ -793,7 +895,8 @@ test(
       while (Date.now() < deadline && stable < 4) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         sent = Number(await evaluate(cdp, 'window.__replaySent || 0')) || 0;
-        if (sent === fake.posts.length && sent === lastSent) stable += 1;
+        const receivedNow = fake.posts.filter((post) => payloadHasSnapshot(post.text)).length;
+        if (sent === receivedNow && sent === lastSent) stable += 1;
         else stable = 0;
         lastSent = sent;
       }
@@ -816,18 +919,21 @@ test(
       console.log(`REPLAY_DIAG ${String(diag)}`);
       console.log(`REPLAY_HITS ${fake.hits.slice(0, 12).join(' | ')}`);
 
-      const replay = fake.posts.filter((post) => post.text.includes('"$snapshot"'));
+      const replay = fake.posts.filter((post) => payloadHasSnapshot(post.text));
       const invalid = replay.filter((post) => !post.valid);
+      const heatmapPosts = fake.posts.filter((post) => payloadHasHeatmap(post.text));
       const haystack = fake.posts.map((post) => decompressedReplayText(post.text)).join('\n');
       const secrets = [...MARKERS, ...dtiExact, LOAN_AMOUNT, LOAN_RATE, LOAN_ORIGINATION].filter(
         (value, index, all) => Boolean(value) && all.indexOf(value) === index,
       );
       const found = secrets.filter((value) => exactRecordedValue(haystack, value));
-      const received = fake.posts.length;
+      const received = replay.length;
+      const httpPosts = fake.posts.length;
       console.log(`REPLAY_BATCHES_SENT ${sent}`);
       console.log(`REPLAY_BATCHES_RECEIVED ${received}`);
       console.log(`REPLAY_SNAPSHOT_BATCHES ${replay.length}`);
-      console.log(`REPLAY_HTTP_POSTS_RECEIVED ${received}`);
+      console.log(`REPLAY_HTTP_POSTS_RECEIVED ${httpPosts}`);
+      console.log(`REPLAY_HEATMAP_POSTS ${heatmapPosts.length}`);
       console.log(`REPLAY_VALUES_FOUND ${found.length}`);
       for (const row of journeyRows) {
         console.log(`REPLAY_TABLE ${row.name} | sent ${row.sent} | received ${row.received} | markers ${row.markers.length}`);
@@ -841,14 +947,20 @@ test(
           }
         }
       }
-      assert.ok(replay.length > 0, `no replay batch arrived (${received} posts)`);
+      assert.ok(replay.length >= 3, `needed at least 3 replay batches, got ${replay.length} from ${httpPosts} posts`);
       assert.equal(invalid.length, 0, 'a replay batch did not parse');
-      assert.ok(sent >= 3, `client sent ${sent} batches`);
+      assert.ok(sent >= 3, `client sent ${sent} replay batches`);
       assert.equal(sent, received, `sent ${sent} did not match received ${received}`);
+      assert.equal(
+        heatmapPosts.every((post) => !heatmapQueryLeak(post.text)),
+        true,
+        'a heatmap event carried ?q, ?code, or ?email',
+      );
       assert.deepEqual(found, []);
     } catch (error) {
       console.log(`REPLAY_HITS_ON_FAIL ${fake.hits.slice(0, 20).join(' | ')}`);
       console.log(`REPLAY_POSTS_ON_FAIL ${fake.posts.length}`);
+      if (chromeStderr.trim()) console.log(`REPLAY_CHROME_STDERR ${chromeStderr.trim().slice(-800)}`);
       throw error;
     } finally {
       await stop();
