@@ -29,6 +29,8 @@ function maskReplayText(text: string): string {
 
 export const POSTHOG_INIT_CONFIG = {
   person_profiles: 'identified_only',
+  save_campaign_params: false,
+  custom_campaign_params: [],
   capture_pageview: false,
   capture_pageleave: true,
   persistence: 'localStorage+cookie',
@@ -67,6 +69,7 @@ async function loadPosthog(): Promise<PostHog | null> {
   const posthog = (await import('posthog-js')).default;
   posthog.init(token, {
     ...POSTHOG_INIT_CONFIG,
+    custom_campaign_params: [...POSTHOG_INIT_CONFIG.custom_campaign_params],
     api_host: posthogHost(),
     respect_dnt: posthogHonorsPrivacySignals(),
     before_send: (event) => {

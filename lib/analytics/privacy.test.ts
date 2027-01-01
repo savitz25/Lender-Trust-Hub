@@ -31,6 +31,43 @@ import { pageviewDedupeKey, syncPosthogIdentity } from './trusthub';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASK = 'what is a reasonable origination fee';
 
+const FILTERED_LENDERS_PATH =
+  '/local-lenders?q=mortgage&zip=33301&loanType=fha&creditTier=fair&loan=300000&page=2&utm_source=newsletter&utm_medium=email&utm_campaign=jan&utm_term=x&gclid=abc#rates';
+const FILTERED_LENDERS_URL = `https://www.lendertrusthub.com${FILTERED_LENDERS_PATH}`;
+const ALLOWED_CAMPAIGN_QUERY = 'utm_source=newsletter&utm_medium=email&utm_campaign=jan';
+const ALLOWED_CAMPAIGN_URL = `https://www.lendertrusthub.com/local-lenders?${ALLOWED_CAMPAIGN_QUERY}`;
+const STRIPPED_QUERY_MARKERS = [
+  'q=mortgage',
+  'zip=33301',
+  'loanType=fha',
+  'creditTier=fair',
+  'loan=300000',
+  'page=2',
+  'utm_term=x',
+  'gclid=abc',
+  '#rates',
+  'state=FL',
+  'state=MA',
+];
+
+function assertOnlyAllowedCampaignQuery(value: unknown, label: string): void {
+  const text = String(value ?? '');
+  assert.equal(text.includes(ALLOWED_CAMPAIGN_QUERY) || text.includes('utm_source=newsletter'), true, label);
+  assert.match(text, /utm_source=newsletter/, label);
+  assert.match(text, /utm_medium=email/, label);
+  assert.match(text, /utm_campaign=jan/, label);
+  for (const marker of STRIPPED_QUERY_MARKERS) {
+    assert.equal(text.includes(marker), false, `${label} still has ${marker}`);
+  }
+}
+
+function assertPathnameHasNoQuery(value: unknown, expected: string, label: string): void {
+  const text = String(value ?? '');
+  assert.equal(text, expected, label);
+  assert.equal(text.includes('?'), false, `${label} still has a query`);
+  assert.equal(text.includes('#'), false, `${label} still has a hash`);
+}
+
 test('URL sanitizer strips q and other free-text query params', () => {
   const current = sanitizeAnalyticsUrl(
     'https://www.lendertrusthub.com/ask?q=who+lends+in+miami&state=FL&page=2&email=a%40b.c&token=secret',
@@ -38,8 +75,10 @@ test('URL sanitizer strips q and other free-text query params', () => {
   assert.equal(current?.includes('q='), false);
   assert.equal(current?.includes('email='), false);
   assert.equal(current?.includes('token='), false);
-  assert.match(current || '', /state=FL/);
-  assert.equal(sanitizeAnalyticsPathname('/ask?q=secret%20question&state=MA'), '/ask?state=MA');
+  assert.equal(current?.includes('state=FL'), false);
+  assert.equal(current?.includes('page=2'), false);
+  assert.equal(current, 'https://www.lendertrusthub.com/ask');
+  assert.equal(sanitizeAnalyticsPathname('/ask?q=secret%20question&state=MA'), '/ask');
   assert.equal(sanitizeAnalyticsPathname('/lenders/freedom-mortgage'), '/lenders/freedom-mortgage');
 });
 
@@ -61,8 +100,8 @@ test('before_send sanitizes URL properties and keeps the PostHog token', () => {
   assert.equal(event?.properties?.distinct_id, '11111111-1111-4111-8111-111111111111');
   assert.equal(event?.properties?.q, undefined);
   assert.equal(event?.properties?.query, undefined);
-  assert.equal(event?.properties?.$current_url, 'https://www.lendertrusthub.com/ask?state=FL');
-  assert.equal(event?.properties?.$pathname, '/ask?state=FL');
+  assert.equal(event?.properties?.$current_url, 'https://www.lendertrusthub.com/ask');
+  assert.equal(event?.properties?.$pathname, '/ask');
   assert.equal(event?.properties?.$title, 'Lender Trust Hub');
 });
 
@@ -114,6 +153,8 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.equal(POSTHOG_INIT_CONFIG.capture_pageview, false);
   assert.equal(POSTHOG_INIT_CONFIG.capture_pageleave, true);
   assert.equal(POSTHOG_INIT_CONFIG.person_profiles, 'identified_only');
+  assert.equal(POSTHOG_INIT_CONFIG.save_campaign_params, false);
+  assert.deepEqual(POSTHOG_INIT_CONFIG.custom_campaign_params, []);
   assert.equal(POSTHOG_INIT_CONFIG.disable_surveys, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskAllInputs, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputOptions.password, true);
@@ -141,6 +182,8 @@ test('session recording stays on and replay text selector masks everything', () 
   );
   assert.equal(REPLAY_MASK_TEXT_SELECTOR, '*');
   const source = readFileSync(path.join(HERE, 'posthog-browser.ts'), 'utf8');
+  assert.match(source, /save_campaign_params:\s*false/);
+  assert.match(source, /custom_campaign_params:\s*\[\s*\]/);
   assert.match(source, /disable_session_recording:\s*false/);
   assert.match(source, /maskTextSelector:\s*'\*'/);
   assert.match(source, /maskTextFn:/);
@@ -387,7 +430,7 @@ test('identify, pageview, and custom event payloads drop email, search, and auth
   assert.equal(identifyJson.includes('AuthZ9x7'), false);
   assert.equal(identify?.properties?.$geoip_disable, true);
   assert.equal(identify?.properties?.$ip, undefined);
-  assert.match(String(identify?.properties?.$current_url), /state=FL/);
+  assert.equal(String(identify?.properties?.$current_url).includes('state=FL'), false);
   assert.equal(String(identify?.properties?.$current_url).includes('code='), false);
   assert.equal(String(identify?.properties?.$current_url).includes('q='), false);
 
@@ -431,7 +474,8 @@ test('short authentication codes are stripped from the current url', () => {
   const cleaned = sanitizeAnalyticsUrl('https://www.lendertrusthub.com/auth/callback?code=ab&state=FL');
   assert.ok(cleaned);
   assert.equal(cleaned.includes('code='), false);
-  assert.match(cleaned, /state=FL/);
+  assert.equal(cleaned.includes('state=FL'), false);
+  assert.equal(cleaned, 'https://www.lendertrusthub.com/auth/callback');
 });
 
 test('production key plus host enable PostHog without an activation latch', () => {
@@ -532,7 +576,8 @@ test('admin and auth callback paths are excluded and signed-out identity is null
 test('sdk privacy strips auth properties, encoded urls, and private attributes', () => {
   const output = sanitizeAnalyticsUrl('https://qa.invalid/auth/callback?code=ab&state=FL') || '';
   assert.equal(output.includes('code='), false);
-  assert.match(output, /state=FL/);
+  assert.equal(output.includes('state=FL'), false);
+  assert.equal(output, 'https://qa.invalid/auth/callback');
   const event = sanitizeCaptureResult({
     event: '$autocapture',
     properties: {
@@ -596,6 +641,7 @@ test('transport guard keeps posthog-js distinct_id and token inside event proper
   assert.equal(JSON.stringify(properties?.$set).includes('AuthZ9x7'), false);
   assert.equal(JSON.stringify(properties?.$set).includes(distinctId), false);
   assert.equal(/person@example\.com|nested@example\.com|PRIVATE_|origination\+fee|abc123|AuthZ9x7|raw lender/.test(body), false);
+  assert.equal(String(properties?.$current_url).includes('state=FL'), false);
 });
 
 test('replay transport leaves snapshot batches unchanged', () => {
@@ -667,4 +713,267 @@ test('personal finance displays are masked', () => {
   assert.match(dti, /aria-valuetext=\{`\$\{status\.label\}/);
   assert.match(dti, /data-ph-mask/);
   assert.match(dti, /width: `\$\{Math\.min\(\(dti \/ 60\) \* 100, 100\)\}%`/);
+});
+
+function filteredLenderProperties(): Record<string, unknown> {
+  return {
+    token: 'phc_test_token',
+    distinct_id: '11111111-1111-4111-8111-111111111111',
+    $current_url: FILTERED_LENDERS_URL,
+    $referrer: `https://example.com/from${FILTERED_LENDERS_PATH}`,
+    $pathname: FILTERED_LENDERS_PATH,
+    $prev_pageview_pathname: FILTERED_LENDERS_PATH,
+    $initial_pathname: FILTERED_LENDERS_PATH,
+    $session_entry_pathname: FILTERED_LENDERS_PATH,
+    $initial_current_url: FILTERED_LENDERS_URL,
+    $session_entry_url: FILTERED_LENDERS_URL,
+    $entry_current_url: FILTERED_LENDERS_URL,
+    $initial_referrer: FILTERED_LENDERS_URL,
+    $session_entry_referrer: FILTERED_LENDERS_URL,
+    $prev_pageview_url: FILTERED_LENDERS_URL,
+    $elements_chain: `a:attr__href="${FILTERED_LENDERS_PATH}"nth-child="1"`,
+    $set: {
+      $current_url: FILTERED_LENDERS_URL,
+      $initial_current_url: FILTERED_LENDERS_URL,
+      $pathname: FILTERED_LENDERS_PATH,
+      $initial_pathname: FILTERED_LENDERS_PATH,
+    },
+    $set_once: {
+      $initial_referrer: FILTERED_LENDERS_URL,
+      $session_entry_url: FILTERED_LENDERS_URL,
+      $session_entry_pathname: FILTERED_LENDERS_PATH,
+    },
+  };
+}
+
+function assertSanitizedLenderEvent(event: { properties?: Record<string, unknown> } | null, label: string): void {
+  assert.ok(event, label);
+  const properties = event?.properties || {};
+  assert.equal(properties.$current_url, ALLOWED_CAMPAIGN_URL, `${label} $current_url`);
+  assertOnlyAllowedCampaignQuery(properties.$current_url, `${label} $current_url`);
+  assertOnlyAllowedCampaignQuery(properties.$referrer, `${label} $referrer`);
+  assertPathnameHasNoQuery(properties.$pathname, '/local-lenders', `${label} $pathname`);
+  assertPathnameHasNoQuery(properties.$prev_pageview_pathname, '/local-lenders', `${label} $prev_pageview_pathname`);
+  assertPathnameHasNoQuery(properties.$initial_pathname, '/local-lenders', `${label} $initial_pathname`);
+  assertPathnameHasNoQuery(properties.$session_entry_pathname, '/local-lenders', `${label} $session_entry_pathname`);
+  for (const key of [
+    '$initial_current_url',
+    '$session_entry_url',
+    '$entry_current_url',
+    '$initial_referrer',
+    '$session_entry_referrer',
+    '$prev_pageview_url',
+  ]) {
+    assert.equal(properties[key], ALLOWED_CAMPAIGN_URL, `${label} ${key}`);
+  }
+  const chain = String(properties.$elements_chain || '');
+  assert.equal(chain.includes('zip=33301'), false, `${label} $elements_chain zip`);
+  assert.equal(chain.includes('loanType=fha'), false, `${label} $elements_chain loanType`);
+  assert.equal(chain.includes('gclid=abc'), false, `${label} $elements_chain gclid`);
+  assert.equal(chain.includes('#rates'), false, `${label} $elements_chain hash`);
+  assert.equal(chain.includes('q=mortgage'), false, `${label} $elements_chain q`);
+  const set = properties.$set as Record<string, unknown>;
+  const once = properties.$set_once as Record<string, unknown>;
+  assert.equal(set.$current_url, ALLOWED_CAMPAIGN_URL, `${label} $set.$current_url`);
+  assert.equal(set.$initial_current_url, ALLOWED_CAMPAIGN_URL, `${label} $set.$initial_current_url`);
+  assertPathnameHasNoQuery(set.$pathname, '/local-lenders', `${label} $set.$pathname`);
+  assertPathnameHasNoQuery(set.$initial_pathname, '/local-lenders', `${label} $set.$initial_pathname`);
+  assert.equal(once.$initial_referrer, ALLOWED_CAMPAIGN_URL, `${label} $set_once.$initial_referrer`);
+  assert.equal(once.$session_entry_url, ALLOWED_CAMPAIGN_URL, `${label} $set_once.$session_entry_url`);
+  assertPathnameHasNoQuery(once.$session_entry_pathname, '/local-lenders', `${label} $set_once.$session_entry_pathname`);
+}
+
+test('query allowlist keeps only utm_source, utm_medium, and utm_campaign', () => {
+  assert.equal(sanitizeAnalyticsUrl(FILTERED_LENDERS_URL), ALLOWED_CAMPAIGN_URL);
+  assert.equal(sanitizeAnalyticsPathname(FILTERED_LENDERS_PATH), '/local-lenders');
+  assert.equal(
+    sanitizeAnalyticsUrl('https://www.lendertrusthub.com/local-lenders?UTM_SOURCE=newsletter&utm_source=ok'),
+    'https://www.lendertrusthub.com/local-lenders?utm_source=ok',
+  );
+  assert.equal(
+    sanitizeAnalyticsUrl('https://www.lendertrusthub.com/local-lenders?utm_source=bad%20value&utm_medium=email'),
+    'https://www.lendertrusthub.com/local-lenders?utm_medium=email',
+  );
+  assert.equal(
+    sanitizeAnalyticsUrl('https://www.lendertrusthub.com/local-lenders?utm_campaign=a%40b.c'),
+    'https://www.lendertrusthub.com/local-lenders',
+  );
+  assert.equal(POSTHOG_INIT_CONFIG.save_campaign_params, false);
+});
+
+test('pageview, autocapture, profile_saved, and profile_viewed strip non-allowlisted query params', () => {
+  for (const eventName of ['$pageview', '$autocapture', 'profile_saved', 'profile_viewed'] as const) {
+    const event = sanitizeCaptureResult({
+      event: eventName,
+      properties: filteredLenderProperties(),
+      $set: {
+        $current_url: FILTERED_LENDERS_URL,
+        $pathname: FILTERED_LENDERS_PATH,
+      },
+      $set_once: {
+        $initial_current_url: FILTERED_LENDERS_URL,
+        $initial_pathname: FILTERED_LENDERS_PATH,
+      },
+    });
+    assertSanitizedLenderEvent(event, eventName);
+    assert.equal(event?.$set?.$current_url, ALLOWED_CAMPAIGN_URL, `${eventName} top-level $set`);
+    assertPathnameHasNoQuery(event?.$set?.$pathname, '/local-lenders', `${eventName} top-level $set pathname`);
+    assert.equal(event?.$set_once?.$initial_current_url, ALLOWED_CAMPAIGN_URL, `${eventName} top-level $set_once`);
+    assertPathnameHasNoQuery(
+      event?.$set_once?.$initial_pathname,
+      '/local-lenders',
+      `${eventName} top-level $set_once pathname`,
+    );
+  }
+});
+
+test('transport guard keeps only allowlisted campaign params', () => {
+  const body = sanitizeAnalyticsRequestBody(
+    JSON.stringify({
+      api_key: 'phc_test_project',
+      batch: [
+        {
+          event: '$pageview',
+          properties: filteredLenderProperties(),
+          $set: { $current_url: FILTERED_LENDERS_URL, $pathname: FILTERED_LENDERS_PATH },
+          $set_once: { $initial_referrer: FILTERED_LENDERS_URL, $initial_pathname: FILTERED_LENDERS_PATH },
+        },
+        {
+          event: '$autocapture',
+          properties: filteredLenderProperties(),
+        },
+        {
+          event: 'profile_saved',
+          properties: filteredLenderProperties(),
+        },
+        {
+          event: 'profile_viewed',
+          properties: filteredLenderProperties(),
+        },
+      ],
+    }),
+  );
+  assert.ok(body);
+  const parsed = JSON.parse(body) as {
+    batch: Array<{
+      event: string;
+      properties: Record<string, unknown>;
+      $set?: Record<string, unknown>;
+      $set_once?: Record<string, unknown>;
+    }>;
+  };
+  for (const event of parsed.batch) {
+    assertSanitizedLenderEvent(event, `transport ${event.event}`);
+  }
+  assert.equal(parsed.batch[0]?.$set?.$current_url, ALLOWED_CAMPAIGN_URL);
+  assertPathnameHasNoQuery(parsed.batch[0]?.$set?.$pathname, '/local-lenders', 'transport top-level $set pathname');
+  assert.equal(parsed.batch[0]?.$set_once?.$initial_referrer, ALLOWED_CAMPAIGN_URL);
+  assertPathnameHasNoQuery(
+    parsed.batch[0]?.$set_once?.$initial_pathname,
+    '/local-lenders',
+    'transport top-level $set_once pathname',
+  );
+  for (const marker of ['zip=33301', 'loanType=fha', 'creditTier=fair', 'gclid=abc', 'utm_term=x', 'q=mortgage', '#rates']) {
+    assert.equal(body.includes(marker), false, `transport body still has ${marker}`);
+  }
+});
+
+test('campaign, click-ID, and search-keyword properties are stripped except safe utm keys', () => {
+  const event = sanitizeCaptureResult({
+    event: '$identify',
+    properties: {
+      token: 'phc_test_token',
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      utm_source: 'newsletter',
+      utm_medium: 'email',
+      utm_campaign: 'jan',
+      utm_term: 'MARK_term',
+      utm_content: 'MARK_content',
+      gclid: 'MARK_gclid',
+      fbclid: 'MARK_fbclid',
+      msclkid: 'MARK_msclkid',
+      gad_source: 'MARK_gad',
+      ph_keyword: 'MARK_search',
+      $search_engine: 'google',
+      $session_entry_utm_term: 'MARK_term',
+      $session_entry_gclid: 'MARK_gclid',
+      $session_entry_ph_keyword: 'MARK_search',
+      $set: {
+        utm_source: 'newsletter',
+        utm_term: 'MARK_term',
+        $initial_utm_campaign: 'jan',
+      },
+      $set_once: {
+        $initial_utm_term: 'MARK_term',
+        $initial_gclid: 'MARK_gclid',
+        $initial_ph_keyword: 'MARK_search',
+        $initial_search_engine: 'google',
+        utm_medium: 'email',
+      },
+    },
+    $set: { utm_campaign: 'jan', fbclid: 'MARK_fbclid' },
+    $set_once: { $initial_utm_source: 'newsletter', msclkid: 'MARK_msclkid', $initial_utm_source_bad: 'x' },
+  });
+  const json = JSON.stringify(event);
+  assert.equal(event?.properties?.utm_source, 'newsletter');
+  assert.equal(event?.properties?.utm_medium, 'email');
+  assert.equal(event?.properties?.utm_campaign, 'jan');
+  for (const marker of ['MARK_term', 'MARK_content', 'MARK_gclid', 'MARK_fbclid', 'MARK_msclkid', 'MARK_gad', 'MARK_search']) {
+    assert.equal(json.includes(marker), false, marker);
+  }
+  for (const key of [
+    'utm_term',
+    'utm_content',
+    'gclid',
+    'fbclid',
+    'msclkid',
+    'ph_keyword',
+    '$search_engine',
+    '$session_entry_utm_term',
+    '$initial_utm_term',
+    '$initial_gclid',
+    '$initial_ph_keyword',
+    '$initial_search_engine',
+    '$initial_utm_source',
+    '$initial_utm_campaign',
+  ]) {
+    assert.equal(json.includes(`"${key}"`), false, key);
+  }
+
+  const transport = sanitizeAnalyticsRequestBody(
+    JSON.stringify({
+      api_key: 'phc_test_project',
+      person_properties: {
+        $initial_utm_term: 'MARK_term',
+        $initial_gclid: 'MARK_gclid',
+        $initial_ph_keyword: 'MARK_search',
+        $initial_utm_source: 'newsletter',
+        utm_campaign: 'jan',
+      },
+      batch: [
+        {
+          event: '$pageview',
+          properties: {
+            distinct_id: '11111111-1111-4111-8111-111111111111',
+            token: 'phc_test_project',
+            utm_source: 'newsletter',
+            utm_term: 'MARK_term',
+            gclid: 'MARK_gclid',
+            ph_keyword: 'MARK_search',
+            $search_engine: 'google',
+          },
+          $set_once: { $initial_fbclid: 'MARK_fbclid', utm_medium: 'email' },
+        },
+      ],
+    }),
+  );
+  assert.ok(transport);
+  assert.equal(transport.includes('MARK_'), false);
+  assert.equal(transport.includes('utm_term'), false);
+  assert.equal(transport.includes('gclid'), false);
+  assert.equal(transport.includes('ph_keyword'), false);
+  assert.equal(transport.includes('$search_engine'), false);
+  assert.match(transport, /"utm_source":"newsletter"/);
+  assert.match(transport, /"utm_medium":"email"/);
+  assert.match(transport, /"utm_campaign":"jan"/);
 });

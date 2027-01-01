@@ -144,6 +144,13 @@ const PAGE_URL_PROPERTY_KEYS = [
   '$prev_pageview_url',
 ] as const;
 
+const PATHNAME_PROPERTY_KEYS = [
+  '$pathname',
+  '$prev_pageview_pathname',
+  '$initial_pathname',
+  '$session_entry_pathname',
+] as const;
+
 const AUTOCAPTURE_URL_KEYS = [
   '$external_click_url',
   '$el_href',
@@ -155,27 +162,148 @@ const AUTOCAPTURE_URL_KEYS = [
 
 const URL_BASE = 'https://www.lendertrusthub.com';
 
+/** Campaign params that may remain on analytics URLs. Names must match exactly. */
+export const ALLOWED_CAMPAIGN_QUERY_KEYS = ['utm_source', 'utm_medium', 'utm_campaign'] as const;
+
+/**
+ * Click IDs and campaign keys posthog-js 1.447.7 extracts from the page URL.
+ * Source: @posthog/browser-common CAMPAIGN_PARAMS / PERSONAL_DATA_CAMPAIGN_PARAMS.
+ */
+export const SDK_CAMPAIGN_AND_CLICK_ID_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'gad_source',
+  'mc_cid',
+  'gclid',
+  'gclsrc',
+  'dclid',
+  'gbraid',
+  'wbraid',
+  'fbclid',
+  'msclkid',
+  'twclid',
+  'li_fat_id',
+  'igshid',
+  'ttclid',
+  'rdt_cid',
+  'epik',
+  'qclid',
+  'sccid',
+  'oppref',
+  'bfcid',
+  'irclid',
+  '_kx',
+] as const;
+
+const SDK_CAMPAIGN_AND_CLICK_ID_KEY_SET = new Set<string>(SDK_CAMPAIGN_AND_CLICK_ID_KEYS);
+
+/** Referrer search-keyword properties posthog-js writes on every capture. */
+const SEARCH_KEYWORD_PROPERTY_STEMS = new Set(['search_engine', 'ph_keyword', 'search_query', 'keyword']);
+
+const CAMPAIGN_PROPERTY_PREFIXES = ['initial_', 'session_entry_', 'session_'] as const;
+
+function dropQueryAndHash(raw: string): string {
+  return raw.split('#')[0]?.split('?')[0] || '';
+}
+
+function isSafeCampaignQueryValue(value: string): boolean {
+  if (isFreeTextQueryValue(value)) return false;
+  const decoded = decodeAnalyticsPart(value);
+  if (decoded == null) return false;
+  if (decoded !== value && isFreeTextQueryValue(decoded)) return false;
+  return !queryValueIsUnsafe(value);
+}
+
+/** Rebuild the query with only safe utm_source, utm_medium, and utm_campaign values. */
+function rebuildAllowedCampaignQuery(url: URL): void {
+  const kept: Array<[string, string]> = [];
+  for (const key of ALLOWED_CAMPAIGN_QUERY_KEYS) {
+    if (![...url.searchParams.keys()].includes(key)) continue;
+    for (const value of url.searchParams.getAll(key)) {
+      if (isSafeCampaignQueryValue(value)) kept.push([key, value]);
+    }
+  }
+  url.search = '';
+  for (const [key, value] of kept) url.searchParams.append(key, value);
+}
+
+function isPathnamePropertyKey(key: string): boolean {
+  if ((PATHNAME_PROPERTY_KEYS as readonly string[]).includes(key)) return true;
+  const lower = key.toLowerCase();
+  return lower === 'pathname' || lower.endsWith('_pathname');
+}
+
+function isUrlPropertyKey(key: string): boolean {
+  if ((PAGE_URL_PROPERTY_KEYS as readonly string[]).includes(key)) return true;
+  if ((AUTOCAPTURE_URL_KEYS as readonly string[]).includes(key)) return true;
+  const lower = key.toLowerCase();
+  return lower === '$referrer' || lower === 'referrer' || lower.endsWith('_url') || lower.endsWith('_referrer');
+}
+
+function campaignPropertyStem(key: string): string {
+  let stem = key.trim();
+  if (stem.startsWith('$')) stem = stem.slice(1);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const lower = stem.toLowerCase();
+    for (const prefix of CAMPAIGN_PROPERTY_PREFIXES) {
+      if (!lower.startsWith(prefix)) continue;
+      stem = stem.slice(prefix.length);
+      if (stem.startsWith('$')) stem = stem.slice(1);
+      changed = true;
+      break;
+    }
+  }
+  return stem;
+}
+
+function isAllowedCampaignPropertyKey(key: string): boolean {
+  return (ALLOWED_CAMPAIGN_QUERY_KEYS as readonly string[]).includes(key);
+}
+
+/** True for utm_*, click IDs, and search-keyword keys, including $initial_ / $session_entry_ variants. */
+export function isCampaignLikePropertyKey(key: string): boolean {
+  const stem = campaignPropertyStem(key);
+  const lower = stem.toLowerCase();
+  if (lower.startsWith('utm_')) return true;
+  if (SDK_CAMPAIGN_AND_CLICK_ID_KEY_SET.has(lower)) return true;
+  if (SEARCH_KEYWORD_PROPERTY_STEMS.has(lower)) return true;
+  return false;
+}
+
+function campaignPropertyValueIsSafe(value: unknown): boolean {
+  return typeof value === 'string' && isSafeCampaignQueryValue(value);
+}
+
+/** Drop campaign, click-ID, and search-keyword properties except safe utm_source/medium/campaign. */
+export function scrubCampaignProperties(bag: Record<string, unknown>): void {
+  for (const key of Object.keys(bag)) {
+    if (!isCampaignLikePropertyKey(key)) continue;
+    if (isAllowedCampaignPropertyKey(key) && campaignPropertyValueIsSafe(bag[key])) continue;
+    delete bag[key];
+  }
+}
+
 export function sanitizeAnalyticsUrl(raw: string | undefined | null): string | undefined {
   if (!raw) return undefined;
   try {
     const url = new URL(raw, URL_BASE);
-    for (const key of [...url.searchParams.keys()]) {
-      const values = url.searchParams.getAll(key);
-      if (isSensitiveQueryKey(key) || values.some((value) => isFreeTextQueryValue(value))) {
-        url.searchParams.delete(key);
-      }
-    }
-    if (url.searchParams.get('compression') === 'base64') url.searchParams.delete('compression');
+    rebuildAllowedCampaignQuery(url);
     url.hash = '';
     url.username = '';
     url.password = '';
     return hardenAnalyticsUrl(`${url.origin}${url.pathname}${url.search}`);
   } catch {
-    return undefined;
+    const pathOnly = dropQueryAndHash(String(raw).trim());
+    return pathOnly || undefined;
   }
 }
 
-/** `$pathname` is usually a path. If a query string was copied onto it, strip free text there too. */
+/** Pathname props never carry a query or hash. */
 export function sanitizeAnalyticsPathname(raw: string | undefined | null): string {
   if (!raw) return '/';
   const trimmed = raw.trim();
@@ -185,13 +313,25 @@ export function sanitizeAnalyticsPathname(raw: string | undefined | null): strin
       ? trimmed
       : `${URL_BASE}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
   const sanitized = sanitizeAnalyticsUrl(absolute);
-  if (!sanitized) return trimmed.split('#')[0]?.split('?')[0] || '/';
+  if (!sanitized) return dropQueryAndHash(trimmed) || '/';
   try {
     const url = new URL(sanitized);
-    return `${url.pathname}${url.search}` || '/';
+    return url.pathname || '/';
   } catch {
-    return trimmed.split('#')[0]?.split('?')[0] || '/';
+    return dropQueryAndHash(trimmed) || '/';
   }
+}
+
+/** Strip query strings from hrefs and other URLs recorded in `$elements_chain`. */
+export function sanitizeElementsChainQueries(chain: string): string {
+  const withoutHrefQueries = chain.replace(
+    /((?:attr__?)?(?:href|src|action|formaction)=")((?:[^"\\]|\\.)*)"/gi,
+    (_match, prefix: string, rawUrl: string) => {
+      const cleaned = sanitizeAnalyticsUrl(rawUrl.replace(/\\"/g, '"'));
+      return `${prefix}${cleaned ?? ''}"`;
+    },
+  );
+  return withoutHrefQueries.replace(/\?[^"'\s;]*/g, '').replace(/#[^"'\s;]*/g, '');
 }
 
 export function redactSensitiveParamsInText(text: string): string {
@@ -634,12 +774,17 @@ function stripAutocaptureText(properties: Record<string, unknown>): void {
 }
 
 function sanitizeUrlProperties(target: Record<string, unknown>): void {
-  for (const key of PAGE_URL_PROPERTY_KEYS) {
-    if (typeof target[key] === 'string') target[key] = sanitizeAnalyticsUrl(target[key] as string);
+  for (const [key, value] of Object.entries(target)) {
+    if (typeof value !== 'string') continue;
+    if (isPathnamePropertyKey(key)) {
+      target[key] = sanitizeAnalyticsPathname(value);
+      continue;
+    }
+    if (isUrlPropertyKey(key)) {
+      target[key] = sanitizeAnalyticsUrl(value);
+    }
   }
-  if (typeof target.$pathname === 'string') {
-    target.$pathname = sanitizeAnalyticsPathname(target.$pathname as string);
-  }
+  scrubCampaignProperties(target);
 }
 
 function deleteForbiddenKeys(properties: Record<string, unknown>): void {
@@ -678,6 +823,7 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
     properties.title = 'Lender Trust Hub';
   }
   deleteForbiddenKeys(properties);
+  scrubCampaignProperties(properties);
   scrubEmailIdentity(properties);
   return properties;
 }
@@ -704,9 +850,14 @@ function nestedPropertyBag(value: unknown): Record<string, unknown> | null {
  */
 function scrubIdentityProperties(bag: Record<string, unknown>, personBag = false): void {
   sanitizeUrlProperties(bag);
+  scrubCampaignProperties(bag);
   for (const key of Object.keys(bag)) {
     if (personBag && (isProtocolField(key) || SDK_PROPERTY_CONTROL_FIELDS.has(key))) {
       delete bag[key];
+      continue;
+    }
+    if (isCampaignLikePropertyKey(key)) {
+      if (!(isAllowedCampaignPropertyKey(key) && campaignPropertyValueIsSafe(bag[key]))) delete bag[key];
       continue;
     }
     if (isPosthogReservedKey(key)) continue;
@@ -863,7 +1014,7 @@ export function sanitizeCaptureResult<
     if (event.properties) sanitizePageviewProperties(event.properties);
   } catch {
     if (event.properties) {
-      for (const key of [...PAGE_URL_PROPERTY_KEYS, '$pathname']) {
+      for (const key of [...PAGE_URL_PROPERTY_KEYS, ...PATHNAME_PROPERTY_KEYS]) {
         delete event.properties[key];
       }
     }
@@ -886,7 +1037,7 @@ function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
     }
   }
   if (typeof properties.$elements_chain === 'string') {
-    properties.$elements_chain = redactSensitiveParamsInText(properties.$elements_chain);
+    properties.$elements_chain = sanitizeElementsChainQueries(properties.$elements_chain);
   }
   if (Array.isArray(properties.$elements)) {
     for (const element of properties.$elements) {
@@ -984,17 +1135,7 @@ export function hardenAnalyticsUrl(sanitized: string | undefined): string | unde
   }
   const path = kept.join('/') || '/';
   url.pathname = path.startsWith('/') ? path : `/${path}`;
-  for (const key of [...url.searchParams.keys()]) {
-    const decodedKey = decodeAnalyticsPart(key);
-    const values = url.searchParams.getAll(key);
-    if (
-      decodedKey == null ||
-      isSensitiveAnalyticsPropertyKey(decodedKey) ||
-      values.some((value) => queryValueIsUnsafe(value))
-    ) {
-      url.searchParams.delete(key);
-    }
-  }
+  rebuildAllowedCampaignQuery(url);
   url.hash = '';
   url.username = '';
   url.password = '';
@@ -1101,10 +1242,11 @@ function isPersonBag(key: string): boolean {
 function sanitizeOutboundValue(
   value: unknown,
   where: 'root' | 'event' | 'props' | 'person' | 'other' = 'root',
+  key = '',
 ): unknown {
   if (Array.isArray(value)) {
     const itemWhere = where === 'root' ? 'event' : 'other';
-    return value.map((item) => sanitizeOutboundValue(item, itemWhere));
+    return value.map((item) => sanitizeOutboundValue(item, itemWhere, key));
   }
   if (value && typeof value === 'object') {
     if (isAnalyticsEventRecord(value) && isReplayEvent(String(value.event))) {
@@ -1123,17 +1265,22 @@ function sanitizeOutboundValue(
         continue;
       }
       if ((where === 'person' || !childKey.startsWith('$')) && isSensitiveAnalyticsPropertyKey(childKey)) continue;
+      if (isCampaignLikePropertyKey(childKey)) {
+        if (!(isAllowedCampaignPropertyKey(childKey) && campaignPropertyValueIsSafe(child))) continue;
+      }
       let nextWhere: 'root' | 'event' | 'props' | 'person' | 'other' = where === 'person' ? 'person' : 'other';
       if (childKey === 'batch' || childKey === 'events') nextWhere = 'root';
       else if (childKey === 'properties') nextWhere = 'props';
       else if (isPersonBag(childKey)) nextWhere = 'person';
-      const next = sanitizeOutboundValue(child, nextWhere);
+      const next = sanitizeOutboundValue(child, nextWhere, childKey);
       if (next !== undefined) out[childKey] = next;
     }
     return out;
   }
   if (typeof value === 'string') {
-    if (value.includes('://') || value.includes('?') || value.startsWith('/')) {
+    if (isPathnamePropertyKey(key)) return sanitizeAnalyticsPathname(value);
+    if (key === '$elements_chain') return sanitizeElementsChainQueries(value);
+    if (isUrlPropertyKey(key) || value.includes('://') || value.includes('?') || value.startsWith('/')) {
       return hardenAnalyticsUrl(sanitizeAnalyticsUrl(value)) || '';
     }
     if (ANALYTICS_EMAIL.test(value) || /PRIVATE_/i.test(value)) return '';
