@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
-import { handoffErrorCopy } from '@/lib/my-lending/linking/handoff-error-copy';
+import { ASK_MY_TRUSTHUB_URL, handoffErrorCopy } from '@/lib/my-lending/linking/handoff-error-copy';
 
 export const metadata: Metadata = {
   title: 'Ask sign-in did not finish — My Lending',
@@ -33,10 +33,10 @@ export default async function MyLendingHandoffErrorPage({ searchParams }: Props)
         </p>
         <p className="mt-6 flex flex-col gap-3 text-sm sm:flex-row sm:items-center sm:gap-2">
           <a
-            href="https://www.asktrusthub.com/my"
+            href={ASK_MY_TRUSTHUB_URL}
             className="inline-flex min-h-11 items-center font-medium text-emerald-800 hover:underline"
           >
-            Return to Ask Trust Hub
+            Open My TrustHub on Ask Trust Hub
           </a>
           <span className="hidden text-zinc-400 sm:inline" aria-hidden="true">
             ·

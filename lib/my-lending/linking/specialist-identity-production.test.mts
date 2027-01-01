@@ -19,6 +19,11 @@ import {
   handoffNonceHash,
 } from "./specialist-identity-handoff";
 import type { ConsumeSessionIssuePorts } from "./specialist-identity-session";
+import {
+  ASK_MY_TRUSTHUB_URL,
+  HANDOFF_ERROR_COPY,
+  handoffErrorCopy,
+} from "./handoff-error-copy";
 
 const NOW = 1_700_000_000_000;
 const COOKIE = "cookie-value";
@@ -832,8 +837,10 @@ test("arrive origin override is ignored in production and consume JSON redeem st
   assert.equal(consumeRoute.includes("NextResponse.json"), true);
   assert.equal(beginRoute.includes("beginSpecialistHandoff"), true);
   assert.equal(arriveRoute.includes("arriveSpecialistHandoff"), true);
-  assert.equal(errorPage.includes("https://www.asktrusthub.com/my"), true);
+  assert.equal(errorPage.includes("ASK_MY_TRUSTHUB_URL"), true);
   assert.equal(errorPage.includes("/my-lending"), true);
+  assert.equal(errorPage.includes("Open My TrustHub on Ask Trust Hub"), true);
+  assert.equal(errorPage.includes("Sign in to Lender Trust Hub"), true);
   const middleware = readFileSync(new URL("../../../middleware.ts", import.meta.url), "utf8");
   assert.match(middleware, /api\/specialist-identity\(\?:\/\|\$\)/);
 });
@@ -885,4 +892,26 @@ test("begin and arrive routes emit exact nonce Set-Cookie attributes including t
     if (previousFlag === undefined) delete process.env.LENDER_SPECIALIST_HANDOFF_ENABLED;
     else process.env.LENDER_SPECIALIST_HANDOFF_ENABLED = previousFlag;
   }
+});
+
+test("handoff error copy restarts cookie and expiry failures from Ask and hides internal terms", () => {
+  const restartReasons = ["cookie_missing", "cookie_mismatch", "expired", "browser_mismatch"];
+  for (const reason of restartReasons) {
+    const copy = handoffErrorCopy(reason);
+    assert.match(copy.body, /Start again from Ask Trust Hub's My TrustHub menu/);
+    assert.equal(copy.body.includes("Start again from Lender"), false);
+    assert.equal(/nonce|cookie|assertion|signature/i.test(`${copy.title} ${copy.body}`), false);
+  }
+  for (const [reason, copy] of Object.entries(HANDOFF_ERROR_COPY)) {
+    assert.equal(/nonce|cookie/i.test(`${copy.title} ${copy.body}`), false, reason);
+    assert.equal(/assertion|signature/i.test(`${copy.title} ${copy.body}`), false, reason);
+  }
+  const fallback = handoffErrorCopy("unknown");
+  assert.equal(/nonce|cookie|assertion|signature/i.test(`${fallback.title} ${fallback.body}`), false);
+  assert.equal(ASK_MY_TRUSTHUB_URL, "https://www.asktrusthub.com/my");
+  const page = readFileSync(new URL("../../../app/my-lending/handoff-error/page.tsx", import.meta.url), "utf8");
+  const askLink = page.indexOf("ASK_MY_TRUSTHUB_URL");
+  const lenderLink = page.indexOf("Sign in to Lender Trust Hub");
+  assert.equal(askLink >= 0 && lenderLink > askLink, true);
+  assert.equal(page.includes("Open My TrustHub on Ask Trust Hub"), true);
 });
