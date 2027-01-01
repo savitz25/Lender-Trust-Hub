@@ -29,6 +29,7 @@ function maskReplayText(text: string): string {
 
 export const POSTHOG_INIT_CONFIG = {
   person_profiles: 'identified_only',
+  save_campaign_params: false,
   capture_pageview: false,
   capture_pageleave: true,
   persistence: 'localStorage+cookie',
