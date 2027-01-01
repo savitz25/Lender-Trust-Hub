@@ -154,6 +154,7 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.equal(POSTHOG_INIT_CONFIG.capture_pageleave, true);
   assert.equal(POSTHOG_INIT_CONFIG.person_profiles, 'identified_only');
   assert.equal(POSTHOG_INIT_CONFIG.save_campaign_params, false);
+  assert.deepEqual(POSTHOG_INIT_CONFIG.custom_campaign_params, []);
   assert.equal(POSTHOG_INIT_CONFIG.disable_surveys, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskAllInputs, true);
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputOptions.password, true);
@@ -182,6 +183,7 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.equal(REPLAY_MASK_TEXT_SELECTOR, '*');
   const source = readFileSync(path.join(HERE, 'posthog-browser.ts'), 'utf8');
   assert.match(source, /save_campaign_params:\s*false/);
+  assert.match(source, /custom_campaign_params:\s*\[\s*\]/);
   assert.match(source, /disable_session_recording:\s*false/);
   assert.match(source, /maskTextSelector:\s*'\*'/);
   assert.match(source, /maskTextFn:/);
@@ -874,4 +876,104 @@ test('transport guard keeps only allowlisted campaign params', () => {
   for (const marker of ['zip=33301', 'loanType=fha', 'creditTier=fair', 'gclid=abc', 'utm_term=x', 'q=mortgage', '#rates']) {
     assert.equal(body.includes(marker), false, `transport body still has ${marker}`);
   }
+});
+
+test('campaign, click-ID, and search-keyword properties are stripped except safe utm keys', () => {
+  const event = sanitizeCaptureResult({
+    event: '$identify',
+    properties: {
+      token: 'phc_test_token',
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      utm_source: 'newsletter',
+      utm_medium: 'email',
+      utm_campaign: 'jan',
+      utm_term: 'MARK_term',
+      utm_content: 'MARK_content',
+      gclid: 'MARK_gclid',
+      fbclid: 'MARK_fbclid',
+      msclkid: 'MARK_msclkid',
+      gad_source: 'MARK_gad',
+      ph_keyword: 'MARK_search',
+      $search_engine: 'google',
+      $session_entry_utm_term: 'MARK_term',
+      $session_entry_gclid: 'MARK_gclid',
+      $session_entry_ph_keyword: 'MARK_search',
+      $set: {
+        utm_source: 'newsletter',
+        utm_term: 'MARK_term',
+        $initial_utm_campaign: 'jan',
+      },
+      $set_once: {
+        $initial_utm_term: 'MARK_term',
+        $initial_gclid: 'MARK_gclid',
+        $initial_ph_keyword: 'MARK_search',
+        $initial_search_engine: 'google',
+        utm_medium: 'email',
+      },
+    },
+    $set: { utm_campaign: 'jan', fbclid: 'MARK_fbclid' },
+    $set_once: { $initial_utm_source: 'newsletter', msclkid: 'MARK_msclkid', $initial_utm_source_bad: 'x' },
+  });
+  const json = JSON.stringify(event);
+  assert.equal(event?.properties?.utm_source, 'newsletter');
+  assert.equal(event?.properties?.utm_medium, 'email');
+  assert.equal(event?.properties?.utm_campaign, 'jan');
+  for (const marker of ['MARK_term', 'MARK_content', 'MARK_gclid', 'MARK_fbclid', 'MARK_msclkid', 'MARK_gad', 'MARK_search']) {
+    assert.equal(json.includes(marker), false, marker);
+  }
+  for (const key of [
+    'utm_term',
+    'utm_content',
+    'gclid',
+    'fbclid',
+    'msclkid',
+    'ph_keyword',
+    '$search_engine',
+    '$session_entry_utm_term',
+    '$initial_utm_term',
+    '$initial_gclid',
+    '$initial_ph_keyword',
+    '$initial_search_engine',
+    '$initial_utm_source',
+    '$initial_utm_campaign',
+  ]) {
+    assert.equal(json.includes(`"${key}"`), false, key);
+  }
+
+  const transport = sanitizeAnalyticsRequestBody(
+    JSON.stringify({
+      api_key: 'phc_test_project',
+      person_properties: {
+        $initial_utm_term: 'MARK_term',
+        $initial_gclid: 'MARK_gclid',
+        $initial_ph_keyword: 'MARK_search',
+        $initial_utm_source: 'newsletter',
+        utm_campaign: 'jan',
+      },
+      batch: [
+        {
+          event: '$pageview',
+          properties: {
+            distinct_id: '11111111-1111-4111-8111-111111111111',
+            token: 'phc_test_project',
+            utm_source: 'newsletter',
+            utm_term: 'MARK_term',
+            gclid: 'MARK_gclid',
+            ph_keyword: 'MARK_search',
+            $search_engine: 'google',
+          },
+          $set_once: { $initial_fbclid: 'MARK_fbclid', utm_medium: 'email' },
+        },
+      ],
+    }),
+  );
+  assert.ok(transport);
+  assert.equal(transport.includes('MARK_'), false);
+  assert.equal(transport.includes('utm_term'), false);
+  assert.equal(transport.includes('gclid'), false);
+  assert.equal(transport.includes('ph_keyword'), false);
+  assert.equal(transport.includes('$search_engine'), false);
+  assert.match(transport, /"utm_source":"newsletter"/);
+  assert.match(transport, /"utm_medium":"email"/);
+  assert.match(transport, /"utm_campaign":"jan"/);
 });

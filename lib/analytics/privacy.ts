@@ -165,6 +165,46 @@ const URL_BASE = 'https://www.lendertrusthub.com';
 /** Campaign params that may remain on analytics URLs. Names must match exactly. */
 export const ALLOWED_CAMPAIGN_QUERY_KEYS = ['utm_source', 'utm_medium', 'utm_campaign'] as const;
 
+/**
+ * Click IDs and campaign keys posthog-js 1.447.7 extracts from the page URL.
+ * Source: @posthog/browser-common CAMPAIGN_PARAMS / PERSONAL_DATA_CAMPAIGN_PARAMS.
+ */
+export const SDK_CAMPAIGN_AND_CLICK_ID_KEYS = [
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'gad_source',
+  'mc_cid',
+  'gclid',
+  'gclsrc',
+  'dclid',
+  'gbraid',
+  'wbraid',
+  'fbclid',
+  'msclkid',
+  'twclid',
+  'li_fat_id',
+  'igshid',
+  'ttclid',
+  'rdt_cid',
+  'epik',
+  'qclid',
+  'sccid',
+  'oppref',
+  'bfcid',
+  'irclid',
+  '_kx',
+] as const;
+
+const SDK_CAMPAIGN_AND_CLICK_ID_KEY_SET = new Set<string>(SDK_CAMPAIGN_AND_CLICK_ID_KEYS);
+
+/** Referrer search-keyword properties posthog-js writes on every capture. */
+const SEARCH_KEYWORD_PROPERTY_STEMS = new Set(['search_engine', 'ph_keyword', 'search_query', 'keyword']);
+
+const CAMPAIGN_PROPERTY_PREFIXES = ['initial_', 'session_entry_', 'session_'] as const;
+
 function dropQueryAndHash(raw: string): string {
   return raw.split('#')[0]?.split('?')[0] || '';
 }
@@ -201,6 +241,51 @@ function isUrlPropertyKey(key: string): boolean {
   if ((AUTOCAPTURE_URL_KEYS as readonly string[]).includes(key)) return true;
   const lower = key.toLowerCase();
   return lower === '$referrer' || lower === 'referrer' || lower.endsWith('_url') || lower.endsWith('_referrer');
+}
+
+function campaignPropertyStem(key: string): string {
+  let stem = key.trim();
+  if (stem.startsWith('$')) stem = stem.slice(1);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const lower = stem.toLowerCase();
+    for (const prefix of CAMPAIGN_PROPERTY_PREFIXES) {
+      if (!lower.startsWith(prefix)) continue;
+      stem = stem.slice(prefix.length);
+      if (stem.startsWith('$')) stem = stem.slice(1);
+      changed = true;
+      break;
+    }
+  }
+  return stem;
+}
+
+function isAllowedCampaignPropertyKey(key: string): boolean {
+  return (ALLOWED_CAMPAIGN_QUERY_KEYS as readonly string[]).includes(key);
+}
+
+/** True for utm_*, click IDs, and search-keyword keys, including $initial_ / $session_entry_ variants. */
+export function isCampaignLikePropertyKey(key: string): boolean {
+  const stem = campaignPropertyStem(key);
+  const lower = stem.toLowerCase();
+  if (lower.startsWith('utm_')) return true;
+  if (SDK_CAMPAIGN_AND_CLICK_ID_KEY_SET.has(lower)) return true;
+  if (SEARCH_KEYWORD_PROPERTY_STEMS.has(lower)) return true;
+  return false;
+}
+
+function campaignPropertyValueIsSafe(value: unknown): boolean {
+  return typeof value === 'string' && isSafeCampaignQueryValue(value);
+}
+
+/** Drop campaign, click-ID, and search-keyword properties except safe utm_source/medium/campaign. */
+export function scrubCampaignProperties(bag: Record<string, unknown>): void {
+  for (const key of Object.keys(bag)) {
+    if (!isCampaignLikePropertyKey(key)) continue;
+    if (isAllowedCampaignPropertyKey(key) && campaignPropertyValueIsSafe(bag[key])) continue;
+    delete bag[key];
+  }
 }
 
 export function sanitizeAnalyticsUrl(raw: string | undefined | null): string | undefined {
@@ -699,6 +784,7 @@ function sanitizeUrlProperties(target: Record<string, unknown>): void {
       target[key] = sanitizeAnalyticsUrl(value);
     }
   }
+  scrubCampaignProperties(target);
 }
 
 function deleteForbiddenKeys(properties: Record<string, unknown>): void {
@@ -737,6 +823,7 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
     properties.title = 'Lender Trust Hub';
   }
   deleteForbiddenKeys(properties);
+  scrubCampaignProperties(properties);
   scrubEmailIdentity(properties);
   return properties;
 }
@@ -763,9 +850,14 @@ function nestedPropertyBag(value: unknown): Record<string, unknown> | null {
  */
 function scrubIdentityProperties(bag: Record<string, unknown>, personBag = false): void {
   sanitizeUrlProperties(bag);
+  scrubCampaignProperties(bag);
   for (const key of Object.keys(bag)) {
     if (personBag && (isProtocolField(key) || SDK_PROPERTY_CONTROL_FIELDS.has(key))) {
       delete bag[key];
+      continue;
+    }
+    if (isCampaignLikePropertyKey(key)) {
+      if (!(isAllowedCampaignPropertyKey(key) && campaignPropertyValueIsSafe(bag[key]))) delete bag[key];
       continue;
     }
     if (isPosthogReservedKey(key)) continue;
@@ -1173,6 +1265,9 @@ function sanitizeOutboundValue(
         continue;
       }
       if ((where === 'person' || !childKey.startsWith('$')) && isSensitiveAnalyticsPropertyKey(childKey)) continue;
+      if (isCampaignLikePropertyKey(childKey)) {
+        if (!(isAllowedCampaignPropertyKey(childKey) && campaignPropertyValueIsSafe(child))) continue;
+      }
       let nextWhere: 'root' | 'event' | 'props' | 'person' | 'other' = where === 'person' ? 'person' : 'other';
       if (childKey === 'batch' || childKey === 'events') nextWhere = 'root';
       else if (childKey === 'properties') nextWhere = 'props';
