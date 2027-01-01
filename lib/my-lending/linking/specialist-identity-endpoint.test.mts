@@ -69,7 +69,9 @@ test("production identity modules do not embed the synthetic key material", () =
   const production = readFileSync(new URL("./specialist-identity-production.ts", import.meta.url), "utf8");
   const consumeRoute = readFileSync(new URL("../../../app/api/specialist-identity/consume/route.ts", import.meta.url), "utf8");
   const revokeRoute = readFileSync(new URL("../../../app/api/specialist-identity/revoke/route.ts", import.meta.url), "utf8");
-  for (const source of [endpoint, production, consumeRoute, revokeRoute]) {
+  const beginRoute = readFileSync(new URL("../../../app/api/specialist-identity/begin/route.ts", import.meta.url), "utf8");
+  const arriveRoute = readFileSync(new URL("../../../app/api/specialist-identity/arrive/route.ts", import.meta.url), "utf8");
+  for (const source of [endpoint, production, consumeRoute, revokeRoute, beginRoute, arriveRoute]) {
     assert.equal(source.includes(SYNTHETIC_TEST_PRIVATE_PKCS8), false);
     assert.equal(source.includes(SYNTHETIC_TEST_PUBLIC_SPKI), false);
     assert.equal(source.includes("specialist-identity-test-only-key"), false);
