@@ -24,7 +24,7 @@ export const HANDOFF_TEST_ORIGIN_ENV = "LENDER_SPECIALIST_HANDOFF_TEST_ORIGIN";
 export const HANDOFF_NONCE_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: true,
-  sameSite: "lax" as const,
+  sameSite: "none" as const,
   path: "/",
   maxAge: HANDOFF_NONCE_MAX_AGE,
 };
@@ -35,7 +35,7 @@ export const CLEAR_HANDOFF_NONCE_COOKIE = {
   options: {
     httpOnly: true,
     secure: true,
-    sameSite: "lax" as const,
+    sameSite: "none" as const,
     path: "/",
     maxAge: 0,
   },

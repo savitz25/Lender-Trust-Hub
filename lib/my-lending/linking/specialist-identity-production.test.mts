@@ -423,7 +423,8 @@ function nonceCleared(cookies: Array<{ name: string; value: string; options?: Re
   assert.equal(cleared?.options?.path, "/");
   assert.equal(cleared?.options?.httpOnly, true);
   assert.equal(cleared?.options?.secure, true);
-  assert.equal(cleared?.options?.sameSite, "lax");
+  assert.equal(cleared?.options?.sameSite, "none");
+  assert.equal(cleared?.options?.domain, undefined);
 }
 
 function arriveRequest(input: {
@@ -479,9 +480,10 @@ test("begin refuses a disabled flag and otherwise sets a hashed nonce cookie", (
   assert.notEqual(started.cookies[0]?.value, nonce);
   assert.equal(started.cookies[0]?.options?.httpOnly, true);
   assert.equal(started.cookies[0]?.options?.secure, true);
-  assert.equal(started.cookies[0]?.options?.sameSite, "lax");
+  assert.equal(started.cookies[0]?.options?.sameSite, "none");
   assert.equal(started.cookies[0]?.options?.path, "/");
   assert.equal(started.cookies[0]?.options?.maxAge, 120);
+  assert.equal(started.cookies[0]?.options?.domain, undefined);
   assert.equal(started.headers["Cache-Control"], "no-store");
   assert.equal(started.headers["Referrer-Policy"], "no-referrer");
   const generated = beginSpecialistHandoff({
@@ -834,4 +836,53 @@ test("arrive origin override is ignored in production and consume JSON redeem st
   assert.equal(errorPage.includes("/my-lending"), true);
   const middleware = readFileSync(new URL("../../../middleware.ts", import.meta.url), "utf8");
   assert.match(middleware, /api\/specialist-identity\(\?:\/\|\$\)/);
+});
+
+function setCookieHeaders(response: Response): string[] {
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const single = response.headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+function assertNonceSetCookie(header: string, value: string, maxAge: number) {
+  assert.match(header, new RegExp(`^${HANDOFF_NONCE_COOKIE}=${value}(?:;|$)`));
+  assert.match(header, /(?:^|; )Path=\/(?:;|$)/);
+  assert.match(header, /(?:^|; )HttpOnly(?:;|$)/);
+  assert.match(header, /(?:^|; )Secure(?:;|$)/);
+  assert.match(header, /(?:^|; )SameSite=None(?:;|$)/i);
+  assert.match(header, new RegExp(`(?:^|; )Max-Age=${maxAge}(?:;|$)`));
+  assert.equal(/Domain=/i.test(header), false);
+  assert.equal(/SameSite=Lax/i.test(header), false);
+}
+
+test("begin and arrive routes emit exact nonce Set-Cookie attributes including the clearing cookie", async () => {
+  const previousFlag = process.env.LENDER_SPECIALIST_HANDOFF_ENABLED;
+  process.env.LENDER_SPECIALIST_HANDOFF_ENABLED = "true";
+  try {
+    const { GET } = await import("../../../app/api/specialist-identity/begin/route");
+    const begin = await GET(new Request("https://www.lendertrusthub.com/api/specialist-identity/begin?return=ask"));
+    assert.equal(begin.status, 303);
+    const nonce = new URL(begin.headers.get("location") ?? "").searchParams.get("nonce") ?? "";
+    const beginCookies = setCookieHeaders(begin);
+    assert.equal(beginCookies.length, 1);
+    assertNonceSetCookie(beginCookies[0] ?? "", handoffNonceHash(nonce), 120);
+
+    const { POST } = await import("../../../app/api/specialist-identity/arrive/route");
+    const arrive = await POST(
+      new Request("https://www.lendertrusthub.com/api/specialist-identity/arrive", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "assertion=x&nonce=y&signature=z",
+      }),
+    );
+    assert.equal(arrive.status, 303);
+    assert.match(arrive.headers.get("location") ?? "", /reason=origin_rejected/);
+    const clearCookies = setCookieHeaders(arrive).filter((header) => header.startsWith(`${HANDOFF_NONCE_COOKIE}=`));
+    assert.equal(clearCookies.length, 1);
+    assertNonceSetCookie(clearCookies[0] ?? "", "", 0);
+  } finally {
+    if (previousFlag === undefined) delete process.env.LENDER_SPECIALIST_HANDOFF_ENABLED;
+    else process.env.LENDER_SPECIALIST_HANDOFF_ENABLED = previousFlag;
+  }
 });
