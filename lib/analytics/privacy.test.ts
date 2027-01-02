@@ -13,15 +13,18 @@ import {
   sanitizeAnalyticsRequestBody,
   sanitizeAnalyticsUrl,
   sanitizeCaptureResult,
+  sanitizeCapturedNetworkRequest,
   sanitizeHeatmapData,
   stripHeatmapUrlKey,
   stripElementsChainText,
   suppressExceptionCapture,
 } from './privacy';
 import {
+  analyticsEnvironment,
   isPosthogAdminPath,
   isPosthogAuthPath,
   resetRuntimeAnalyticsEnvironmentForTests,
+  setRuntimeAnalyticsEnvironment,
   shouldEnablePosthog,
 } from './environment';
 import { POSTHOG_INIT_CONFIG } from './posthog-browser';
@@ -169,6 +172,7 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskTextFn, 'function');
   assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskInputFn, 'function');
   assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn, 'function');
+  assert.equal(typeof POSTHOG_INIT_CONFIG.session_recording.maskCapturedNetworkRequestFn, 'function');
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskTextFn('85000'), '*****');
   assert.equal(POSTHOG_INIT_CONFIG.session_recording.maskInputFn('zt9k3@replay.test'), '*'.repeat('zt9k3@replay.test'.length));
   const maskedNow = POSTHOG_INIT_CONFIG.session_recording.maskAttributeFn('aria-valuenow', '37.4');
@@ -188,6 +192,7 @@ test('session recording stays on and replay text selector masks everything', () 
   assert.match(source, /maskTextSelector:\s*'\*'/);
   assert.match(source, /maskTextFn:/);
   assert.match(source, /maskAttributeFn:/);
+  assert.match(source, /maskCapturedNetworkRequestFn:/);
   assert.match(source, /installAnalyticsTransportGuard/);
   assert.match(source, /sanitizeCaptureResult/);
   assert.match(source, /isPosthogExcludedPath/);
@@ -976,4 +981,171 @@ test('campaign, click-ID, and search-keyword properties are stripped except safe
   assert.match(transport, /"utm_source":"newsletter"/);
   assert.match(transport, /"utm_medium":"email"/);
   assert.match(transport, /"utm_campaign":"jan"/);
+});
+
+const CALCULATOR_QUERY_URL =
+  'https://www.lendertrusthub.com/calculator?loan=350000&rate=6.5&creditTier=good&loanType=fha&from=x';
+const CALCULATOR_PATH = '/calculator?loan=350000&rate=6.5&creditTier=good&loanType=fha&from=x';
+const CALCULATOR_STRIPPED_URL = 'https://www.lendertrusthub.com/calculator';
+const CALCULATOR_PARAM_MARKERS = ['loan', 'rate', 'creditTier', 'loanType', 'from'] as const;
+
+function assertNoCalculatorParamSubstrings(payload: unknown, label: string): void {
+  const json = JSON.stringify(payload);
+  for (const marker of CALCULATOR_PARAM_MARKERS) {
+    assert.equal(json.includes(marker), false, `${label} still has ${marker}`);
+  }
+}
+
+test('calculator pageview strips loan and rate query params from URL properties', () => {
+  const event = sanitizeCaptureResult({
+    event: '$pageview',
+    properties: {
+      token: 'phc_test_token',
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: CALCULATOR_QUERY_URL,
+      $referrer: CALCULATOR_QUERY_URL,
+      $pathname: CALCULATOR_PATH,
+      $prev_pageview_pathname: CALCULATOR_PATH,
+      $session_entry_url: CALCULATOR_QUERY_URL,
+      $initial_current_url: CALCULATOR_QUERY_URL,
+      $el_text: CALCULATOR_QUERY_URL,
+      attr__href: CALCULATOR_PATH,
+      $elements: [{ tag_name: 'a', attr__href: CALCULATOR_QUERY_URL, href: CALCULATOR_QUERY_URL, $el_text: CALCULATOR_QUERY_URL }],
+      $elements_chain: `a:attr__href="${CALCULATOR_QUERY_URL}"nth-child="1"`,
+      $set: {
+        $current_url: CALCULATOR_QUERY_URL,
+        $pathname: CALCULATOR_PATH,
+      },
+      $set_once: {
+        $initial_current_url: CALCULATOR_QUERY_URL,
+        $session_entry_url: CALCULATOR_QUERY_URL,
+      },
+    },
+    $set: { $current_url: CALCULATOR_QUERY_URL },
+    $set_once: { $initial_current_url: CALCULATOR_QUERY_URL },
+  });
+  assert.ok(event);
+  assert.equal(event?.properties?.$current_url, CALCULATOR_STRIPPED_URL);
+  assert.equal(event?.properties?.$referrer, CALCULATOR_STRIPPED_URL);
+  assert.equal((event?.properties?.$set as Record<string, unknown>).$current_url, CALCULATOR_STRIPPED_URL);
+  assert.equal((event?.properties?.$set_once as Record<string, unknown>).$initial_current_url, CALCULATOR_STRIPPED_URL);
+  assert.equal(event?.$set?.$current_url, CALCULATOR_STRIPPED_URL);
+  assert.equal(event?.$set_once?.$initial_current_url, CALCULATOR_STRIPPED_URL);
+  assert.equal(event?.properties?.$pathname, '/calculator');
+  assert.equal(event?.properties?.$prev_pageview_pathname, '/calculator');
+  assert.equal(event?.properties?.$session_entry_url, CALCULATOR_STRIPPED_URL);
+  assertNoCalculatorParamSubstrings(event, 'calculator pageview');
+});
+
+test('utm_source, utm_medium, and utm_campaign survive calculator query stripping', () => {
+  const withUtms = `${CALCULATOR_QUERY_URL}&utm_source=newsletter&utm_medium=email&utm_campaign=jan`;
+  const event = sanitizeCaptureResult({
+    event: '$pageview',
+    properties: {
+      token: 'phc_test_token',
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: withUtms,
+      $referrer: withUtms,
+      $set: { $current_url: withUtms },
+      $set_once: { $initial_current_url: withUtms },
+    },
+  });
+  const kept = 'https://www.lendertrusthub.com/calculator?utm_source=newsletter&utm_medium=email&utm_campaign=jan';
+  assert.equal(event?.properties?.$current_url, kept);
+  assert.equal(event?.properties?.$referrer, kept);
+  assert.equal((event?.properties?.$set as Record<string, unknown>).$current_url, kept);
+  assert.equal((event?.properties?.$set_once as Record<string, unknown>).$initial_current_url, kept);
+  const json = JSON.stringify(event);
+  assert.match(json, /utm_source=newsletter/);
+  assert.match(json, /utm_medium=email/);
+  assert.match(json, /utm_campaign=jan/);
+  assertNoCalculatorParamSubstrings(event, 'calculator utm pageview');
+});
+
+test('identify without hub or environment is stamped from the shared sanitizer', () => {
+  resetRuntimeAnalyticsEnvironmentForTests();
+  setRuntimeAnalyticsEnvironment('preview');
+  try {
+    const event = sanitizeCaptureResult({
+      event: '$identify',
+      properties: {
+        token: 'phc_test_token',
+        distinct_id: '11111111-1111-4111-8111-111111111111',
+        $current_url: CALCULATOR_QUERY_URL,
+      },
+    });
+    assert.equal(event?.properties?.hub, 'lender');
+    assert.equal(event?.properties?.environment, 'preview');
+    assert.equal(event?.properties?.environment, analyticsEnvironment());
+    assert.equal(event?.properties?.$current_url, CALCULATOR_STRIPPED_URL);
+    assertNoCalculatorParamSubstrings(event, 'identify');
+  } finally {
+    resetRuntimeAnalyticsEnvironmentForTests();
+  }
+});
+
+test('identify, set, set_once, groupidentify, and pageleave carry hub and environment', () => {
+  resetRuntimeAnalyticsEnvironmentForTests();
+  setRuntimeAnalyticsEnvironment('production');
+  try {
+    for (const eventName of ['$identify', '$set', '$set_once', '$groupidentify', '$pageleave'] as const) {
+      const event = sanitizeCaptureResult({
+        event: eventName,
+        properties: {
+          token: 'phc_test_token',
+          distinct_id: '11111111-1111-4111-8111-111111111111',
+        },
+      });
+      assert.equal(event?.properties?.hub, 'lender', eventName);
+      assert.equal(event?.properties?.environment, 'production', eventName);
+    }
+  } finally {
+    resetRuntimeAnalyticsEnvironmentForTests();
+  }
+});
+
+test('replay network requests and heatmap URLs drop calculator query params', () => {
+  const masked = POSTHOG_INIT_CONFIG.session_recording.maskCapturedNetworkRequestFn({
+    name: CALCULATOR_QUERY_URL,
+  });
+  assert.equal(masked.name, CALCULATOR_STRIPPED_URL);
+  assert.equal(sanitizeCapturedNetworkRequest({ name: CALCULATOR_QUERY_URL }).name, CALCULATOR_STRIPPED_URL);
+  assertNoCalculatorParamSubstrings(masked, 'masked network request');
+
+  const heatmap = sanitizeCaptureResult({
+    event: '$$heatmap',
+    properties: {
+      distinct_id: '11111111-1111-4111-8111-111111111111',
+      $current_url: CALCULATOR_QUERY_URL,
+      $heatmap_data: {
+        [CALCULATOR_QUERY_URL]: [{ x: 4, y: 8, type: 'click' }],
+      },
+    },
+  });
+  assert.ok(heatmap);
+  assert.equal(heatmap?.properties?.$current_url, CALCULATOR_STRIPPED_URL);
+  assert.deepEqual(Object.keys(heatmap?.properties?.$heatmap_data as Record<string, unknown>), [CALCULATOR_STRIPPED_URL]);
+  assert.equal(heatmap?.properties?.hub, 'lender');
+  assertNoCalculatorParamSubstrings(heatmap, 'heatmap');
+
+  const transport = sanitizeAnalyticsRequestBody(
+    JSON.stringify({
+      api_key: 'phc_test_project',
+      batch: [
+        {
+          event: '$$heatmap',
+          properties: {
+            distinct_id: '11111111-1111-4111-8111-111111111111',
+            $current_url: CALCULATOR_QUERY_URL,
+            $heatmap_data: {
+              [CALCULATOR_QUERY_URL]: [{ x: 4, y: 8, type: 'click' }],
+            },
+          },
+        },
+      ],
+    }),
+  );
+  assert.ok(transport);
+  assertNoCalculatorParamSubstrings(transport, 'heatmap transport');
+  assert.match(transport, /"hub":"lender"/);
 });

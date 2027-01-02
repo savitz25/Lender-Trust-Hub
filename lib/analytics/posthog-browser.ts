@@ -10,7 +10,12 @@ import {
   shouldEnablePosthog,
 } from './environment';
 import { createPosthogClientGate } from './posthog-gate';
-import { installAnalyticsTransportGuard, maskReplayDomAttribute, sanitizeCaptureResult } from './privacy';
+import {
+  installAnalyticsTransportGuard,
+  maskReplayDomAttribute,
+  sanitizeCaptureResult,
+  sanitizeCapturedNetworkRequest,
+} from './privacy';
 import { TRUSTHUB_HUB } from './trusthub-events';
 
 /**
@@ -57,6 +62,7 @@ export const POSTHOG_INIT_CONFIG = {
     maskTextFn: maskReplayText,
     maskInputFn: maskReplayText,
     maskAttributeFn: (name: string, value: string, element?: Element) => maskReplayDomAttribute(name, value, element),
+    maskCapturedNetworkRequestFn: <T extends { name?: string }>(request: T) => sanitizeCapturedNetworkRequest(request),
     blockSelector:
       'input[type="password"], input[type="file"], input[type="hidden"], input[autocomplete="cc-number"], input[autocomplete="cc-csc"], input[autocomplete="cc-exp"], input[name*="card"], input[name*="cvv"], input[name*="cvc"]',
   },

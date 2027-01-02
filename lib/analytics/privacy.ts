@@ -3,6 +3,9 @@
  * Raw search text never leaves the browser as an event property or URL query.
  */
 
+import { analyticsEnvironment } from './environment';
+import { TRUSTHUB_HUB } from './trusthub-events';
+
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -564,8 +567,15 @@ const ELEMENTS_CHAIN_TEXT_PATTERN =
 /** Session replay / heatmap events. Snapshots stay and are masked before send. */
 export const REPLAY_EVENT_NAMES = ['$snapshot', '$snapshot_items', '$heatmap', '$$heatmap'] as const;
 
+/** Packed rrweb snapshots. These bodies stay opaque so gzip bytes are not rewritten. */
+export const SNAPSHOT_REPLAY_EVENT_NAMES = ['$snapshot', '$snapshot_items'] as const;
+
 export function isReplayEvent(event: string | undefined | null): boolean {
   return typeof event === 'string' && (REPLAY_EVENT_NAMES as readonly string[]).includes(event);
+}
+
+export function isSnapshotReplayEvent(event: string | undefined | null): boolean {
+  return typeof event === 'string' && (SNAPSHOT_REPLAY_EVENT_NAMES as readonly string[]).includes(event);
 }
 
 export function stripElementsChainText(chain: string): string {
@@ -815,8 +825,8 @@ export function sanitizePageviewProperties(properties: Record<string, unknown>):
   // Compressed replay payloads are masked in the recorder, before gzip.
   // Walking them here cannot see attributes and must not rewrite packed bytes.
   maskUncompressedSnapshot(properties.$snapshot_data);
-  stripAutocaptureText(properties);
   sanitizeAutocaptureUrls(properties);
+  stripAutocaptureText(properties);
   const path = String(properties.$pathname || properties.$current_url || '');
   if (path.includes('/ask')) {
     properties.$title = 'Lender Trust Hub';
@@ -915,6 +925,8 @@ function finishPrivacyPayload(event: {
 /** Added by the sanitizer. `$geoip_disable` asks PostHog to skip location enrichment for this event. */
 export type SanitizedCaptureProperties = {
   $geoip_disable?: boolean;
+  hub?: typeof TRUSTHUB_HUB;
+  environment?: ReturnType<typeof analyticsEnvironment>;
 };
 
 export type SanitizedCaptureEvent<T> = T extends null
@@ -1027,7 +1039,14 @@ export function sanitizeCaptureResult<
     }
   }
   finishPrivacyPayload(event);
+  stampHubAndEnvironment(event);
   return event as SanitizedCaptureEvent<T>;
+}
+
+/** Strip query strings from URL-shaped autocapture text, including `$el_text`. */
+export function sanitizeAutocaptureTextUrls(text: string): string {
+  const withAbsolute = text.replace(/https?:\/\/[^\s"'<>]+/gi, (raw) => sanitizeAnalyticsUrl(raw) ?? '');
+  return withAbsolute.replace(/(^|[\s"'=(])(\/[^\s"'<>?]*)\?[^\s"'<>]*/g, '$1$2');
 }
 
 function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
@@ -1035,6 +1054,9 @@ function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
     if (typeof properties[key] === 'string') {
       properties[key] = sanitizeAnalyticsUrl(properties[key] as string) ?? '[redacted]';
     }
+  }
+  if (typeof properties.$el_text === 'string') {
+    properties.$el_text = sanitizeAutocaptureTextUrls(properties.$el_text);
   }
   if (typeof properties.$elements_chain === 'string') {
     properties.$elements_chain = sanitizeElementsChainQueries(properties.$elements_chain);
@@ -1051,8 +1073,21 @@ function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
       if (typeof record.href === 'string') {
         record.href = sanitizeAnalyticsUrl(record.href) ?? '[redacted]';
       }
+      if (typeof record.$el_text === 'string') {
+        record.$el_text = sanitizeAutocaptureTextUrls(record.$el_text);
+      }
     }
   }
+}
+
+/**
+ * Super properties from posthog.register do not always reach `$identify`.
+ * Stamp the same hub and environment values other events already use.
+ */
+function stampHubAndEnvironment(event: { properties?: Record<string, unknown> }): void {
+  if (!event.properties) event.properties = {};
+  event.properties.hub = TRUSTHUB_HUB;
+  event.properties.environment = analyticsEnvironment();
 }
 
 export function stripForbiddenProperties(
@@ -1249,7 +1284,7 @@ function sanitizeOutboundValue(
     return value.map((item) => sanitizeOutboundValue(item, itemWhere, key));
   }
   if (value && typeof value === 'object') {
-    if (isAnalyticsEventRecord(value) && isReplayEvent(String(value.event))) {
+    if (isAnalyticsEventRecord(value) && isSnapshotReplayEvent(String(value.event))) {
       return value;
     }
     const out: Record<string, unknown> = {};
@@ -1306,6 +1341,51 @@ function analyticsEventsInBody(parsed: unknown): Array<{ event: string }> {
 }
 
 /**
+ * Run the same capture sanitizer used by before_send on every non-snapshot event
+ * in an outbound body, including `$heatmap` / `$$heatmap`.
+ */
+function sanitizeCapturedEventsInPayload(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const item = value[index];
+      if (isAnalyticsEventRecord(item) && !isSnapshotReplayEvent(item.event)) {
+        const next = sanitizeCaptureResult(
+          item as {
+            event?: string;
+            properties?: Record<string, unknown>;
+            $set?: Record<string, unknown>;
+            $set_once?: Record<string, unknown>;
+          },
+        );
+        if (!next) return false;
+        value[index] = next;
+        continue;
+      }
+      if (!sanitizeCapturedEventsInPayload(item)) return false;
+    }
+    return true;
+  }
+  if (!value || typeof value !== 'object') return true;
+  const record = value as Record<string, unknown>;
+  if (isAnalyticsEventRecord(record) && !isSnapshotReplayEvent(record.event)) {
+    return Boolean(
+      sanitizeCaptureResult(
+        record as {
+          event?: string;
+          properties?: Record<string, unknown>;
+          $set?: Record<string, unknown>;
+          $set_once?: Record<string, unknown>;
+        },
+      ),
+    );
+  }
+  for (const child of Object.values(record)) {
+    if (!sanitizeCapturedEventsInPayload(child)) return false;
+  }
+  return true;
+}
+
+/**
  * Replay batches are not URL text. A compressed snapshot string can contain
  * "?" and stray "%" bytes. Rewriting or decodeURIComponent-dropping those
  * bytes corrupts the batch. Property stripping applies only to non-snapshot events.
@@ -1318,9 +1398,10 @@ export function sanitizeAnalyticsRequestBody(body: string): string | null {
     return null;
   }
   const events = analyticsEventsInBody(parsed);
-  const replay = events.some((event) => isReplayEvent(event.event));
-  const plain = events.some((event) => !isReplayEvent(event.event));
+  const replay = events.some((event) => isSnapshotReplayEvent(event.event));
+  const plain = events.some((event) => !isSnapshotReplayEvent(event.event));
   if (replay && !plain) return body;
+  if (!sanitizeCapturedEventsInPayload(parsed)) return null;
   let encoded: string;
   try {
     encoded = JSON.stringify(sanitizeOutboundValue(parsed));
@@ -1390,7 +1471,7 @@ function sanitizeDestinationUrl(raw: string): string | null {
 }
 
 function textLooksLikeReplay(text: string): boolean {
-  return text.includes('"$snapshot"') || text.includes('"$snapshot_items"') || text.includes('"$heatmap"') || text.includes('"$$heatmap"');
+  return text.includes('"$snapshot"') || text.includes('"$snapshot_items"');
 }
 
 function bytesLookLikeReplay(bytes: Uint8Array): boolean {
