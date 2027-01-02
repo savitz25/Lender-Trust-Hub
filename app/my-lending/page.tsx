@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
 import { AccountControls } from '@/components/my-lending/account-controls';
 import { GuestLendingHq } from '@/components/my-lending/guest-lending-hq';
@@ -7,6 +9,8 @@ import { HandoffStatusBanner } from '@/components/my-lending/handoff-status-bann
 import { ReturnToMyTrustHub } from '@/components/my-lending/return-to-my-trusthub';
 import { TrustMark } from '@/components/network/trust-mark';
 import { MyLendingReturnTracker } from '@/components/analytics/my-lending-return-tracker';
+import { readLocalHubUser } from '@/lib/my-lending/local-session';
+import { decideSilentEntry, SILENT_ENTRY_COOKIE, SILENT_ENTRY_PATH } from '@/lib/my-lending/silent-entry';
 
 export const metadata: Metadata = {
   title: 'My Lending - Financing research HQ',
@@ -16,7 +20,23 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function MyLendingPage() {
+export default async function MyLendingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ auth?: string }>;
+}) {
+  const authFailed = (await searchParams).auth === 'error';
+  const session = await readLocalHubUser();
+  const jar = await cookies();
+  const decision = decideSilentEntry({
+    silentFlag: process.env.LENDER_ASK_SILENT_ENTRY_ENABLED,
+    handoffFlag: process.env.LENDER_SPECIALIST_HANDOFF_ENABLED,
+    hasLocalSession: Boolean(session),
+    attempted: jar.get(SILENT_ENTRY_COOKIE)?.value === '1',
+    handoffError: authFailed,
+  });
+  if (decision === 'begin') redirect(SILENT_ENTRY_PATH);
+
   return (
     <div className="lth-hero-wash border-b border-zinc-200/80">
       <MyLendingReturnTracker />
